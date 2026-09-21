@@ -1,0 +1,195 @@
+package com.quinvoracode.iecmcr.dashboard.service.impl;
+
+import com.quinvoracode.iecmcr.academic.entity.AcademicYear;
+import com.quinvoracode.iecmcr.academic.entity.Section;
+import com.quinvoracode.iecmcr.academic.repository.CourseAssignmentRepository;
+import com.quinvoracode.iecmcr.academic.repository.CourseRepository;
+import com.quinvoracode.iecmcr.academic.repository.SectionRepository;
+import com.quinvoracode.iecmcr.academic.service.AcademicYearService;
+import com.quinvoracode.iecmcr.announcement.service.AnnouncementService;
+import com.quinvoracode.iecmcr.assignment.dto.AssignmentResponse;
+import com.quinvoracode.iecmcr.assignment.enums.AssignmentStatus;
+import com.quinvoracode.iecmcr.assignment.mapper.AssignmentMapper;
+import com.quinvoracode.iecmcr.assignment.repository.AssignmentRepository;
+import com.quinvoracode.iecmcr.attendance.dto.AttendanceSummaryResponse;
+import com.quinvoracode.iecmcr.attendance.enums.AttendanceStatus;
+import com.quinvoracode.iecmcr.attendance.repository.AttendanceRecordRepository;
+import com.quinvoracode.iecmcr.attendance.service.AttendanceService;
+import com.quinvoracode.iecmcr.dashboard.dto.AdminDashboardResponse;
+import com.quinvoracode.iecmcr.dashboard.dto.SectionOccupancyResponse;
+import com.quinvoracode.iecmcr.dashboard.dto.StudentDashboardResponse;
+import com.quinvoracode.iecmcr.dashboard.dto.TeacherDashboardResponse;
+import com.quinvoracode.iecmcr.dashboard.service.DashboardService;
+import com.quinvoracode.iecmcr.enrollment.entity.Enrollment;
+import com.quinvoracode.iecmcr.enrollment.enums.EnrollmentStatus;
+import com.quinvoracode.iecmcr.enrollment.repository.EnrollmentRepository;
+import com.quinvoracode.iecmcr.enrollment.service.EnrollmentService;
+import com.quinvoracode.iecmcr.identity.repository.UserRepository;
+import com.quinvoracode.iecmcr.schedule.dto.ScheduleSlotResponse;
+import com.quinvoracode.iecmcr.schedule.mapper.ScheduleMapper;
+import com.quinvoracode.iecmcr.schedule.repository.ScheduleSlotRepository;
+import com.quinvoracode.iecmcr.security.core.SecurityUtils;
+import com.quinvoracode.iecmcr.student.enums.StudentStatus;
+import com.quinvoracode.iecmcr.student.repository.StudentRepository;
+import com.quinvoracode.iecmcr.submission.enums.SubmissionStatus;
+import com.quinvoracode.iecmcr.submission.repository.SubmissionRepository;
+import com.quinvoracode.iecmcr.teacher.enums.TeacherStatus;
+import com.quinvoracode.iecmcr.teacher.repository.TeacherRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+@Service
+@RequiredArgsConstructor
+public class DashboardServiceImpl implements DashboardService {
+
+    private static final int ANNOUNCEMENT_LIMIT = 5;
+    private static final int UPCOMING_DAYS = 7;
+
+    private final SubmissionRepository submissionRepository;
+    private final AttendanceRecordRepository attendanceRecordRepository;
+    private final AssignmentRepository assignmentRepository;
+    private final ScheduleSlotRepository scheduleSlotRepository;
+    private final EnrollmentRepository enrollmentRepository;
+    private final StudentRepository studentRepository;
+    private final TeacherRepository teacherRepository;
+    private final SectionRepository sectionRepository;
+    private final CourseRepository courseRepository;
+    private final CourseAssignmentRepository courseAssignmentRepository;
+    private final UserRepository userRepository;
+    private final EnrollmentService enrollmentService;
+    private final AttendanceService attendanceService;
+    private final AnnouncementService announcementService;
+    private final AcademicYearService academicYearService;
+    private final AssignmentMapper assignmentMapper;
+    private final ScheduleMapper scheduleMapper;
+
+    @Override
+    @Transactional(readOnly = true)
+    public StudentDashboardResponse studentDashboard() {
+        Long studentId = SecurityUtils.currentStudentId();
+        Enrollment enrollment = enrollmentService.requireActiveEnrollment(studentId);
+        Section section = enrollment.getSection();
+
+        Map<SubmissionStatus, Long> statuses = new EnumMap<>(SubmissionStatus.class);
+        submissionRepository.summarizeStatusesByStudent(studentId).forEach(row ->
+                statuses.put((SubmissionStatus) row[0], ((Number) row[1]).longValue()));
+
+        long total = statuses.values().stream().mapToLong(Long::longValue).sum();
+        long pending = statuses.getOrDefault(SubmissionStatus.PENDING, 0L);
+        long submitted = statuses.getOrDefault(SubmissionStatus.SUBMITTED, 0L)
+                + statuses.getOrDefault(SubmissionStatus.GRADED, 0L)
+                + statuses.getOrDefault(SubmissionStatus.RETURNED, 0L);
+        long missing = statuses.getOrDefault(SubmissionStatus.MISSING, 0L);
+
+        List<ScheduleSlotResponse> todayClasses = scheduleSlotRepository.findBySection(section.getId()).stream()
+                .filter(slot -> slot.getDayOfWeek() == LocalDate.now().getDayOfWeek())
+                .map(scheduleMapper::toResponse)
+                .toList();
+
+        OffsetDateTime now = OffsetDateTime.now();
+        List<AssignmentResponse> upcoming = assignmentRepository
+                .findUpcomingForSection(section.getId(), now, now.plusDays(UPCOMING_DAYS)).stream()
+                .map(assignment -> assignmentMapper.toResponse(assignment, List.of(), false, null))
+                .toList();
+
+        return new StudentDashboardResponse(
+                enrollment.getStudent().getPerson().getFullName(),
+                section.getDisplayName(),
+                enrollment.getAcademicYear().getYear(),
+                total,
+                pending,
+                submitted,
+                missing,
+                attendanceSummary(studentId, enrollment.getAcademicYear().getId()),
+                submissionRepository.countApprovedByStudent(studentId),
+                submissionRepository.countFailedByStudent(studentId),
+                submissionRepository.averageScoreByStudent(studentId),
+                todayClasses,
+                upcoming,
+                announcementService.latestForCurrentUser(ANNOUNCEMENT_LIMIT));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TeacherDashboardResponse teacherDashboard() {
+        Long teacherId = SecurityUtils.currentTeacherId();
+        AcademicYear year = academicYearService.requireActive();
+
+        var assignments = courseAssignmentRepository.findActiveByTeacherAndYear(teacherId, year.getId());
+        long sections = assignments.stream().map(item -> item.getSection().getId()).distinct().count();
+        long students = assignments.stream()
+                .map(item -> item.getSection().getId())
+                .distinct()
+                .mapToLong(sectionId -> enrollmentRepository.countBySectionIdAndStatus(sectionId, EnrollmentStatus.ACTIVE))
+                .sum();
+
+        return new TeacherDashboardResponse(
+                assignments.isEmpty() ? null : assignments.getFirst().getTeacher().getPerson().getFullName(),
+                year.getYear(),
+                assignments.size(),
+                sections,
+                students,
+                assignmentRepository.countByTeacherAndStatus(teacherId, AssignmentStatus.PUBLISHED),
+                assignmentRepository.countByTeacherAndStatus(teacherId, AssignmentStatus.DRAFT),
+                submissionRepository.countPendingReviewByTeacher(teacherId),
+                attendanceService.pendingSessionsToday(teacherId),
+                attendanceService.classesOfDay(teacherId, LocalDate.now()),
+                announcementService.latestForCurrentUser(ANNOUNCEMENT_LIMIT));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public AdminDashboardResponse adminDashboard() {
+        AcademicYear year = academicYearService.requireActive();
+
+        List<SectionOccupancyResponse> occupancy = sectionRepository.findByAcademicYear(year.getId(), true).stream()
+                .map(section -> {
+                    long enrolled = enrollmentRepository
+                            .countBySectionIdAndStatus(section.getId(), EnrollmentStatus.ACTIVE);
+                    double rate = section.getCapacity() == 0
+                            ? 0
+                            : Math.round((enrolled * 10000.0) / section.getCapacity()) / 100.0;
+                    return new SectionOccupancyResponse(
+                            section.getId(),
+                            section.getDisplayName(),
+                            section.getGrade().getName(),
+                            section.getCapacity(),
+                            enrolled,
+                            rate);
+                })
+                .toList();
+
+        return new AdminDashboardResponse(
+                year.getYear(),
+                year.getStatus().name(),
+                studentRepository.countByStatus(StudentStatus.ACTIVE),
+                studentRepository.countByStatus(StudentStatus.INACTIVE),
+                teacherRepository.countByStatus(TeacherStatus.ACTIVE),
+                sectionRepository.countByAcademicYearId(year.getId()),
+                courseRepository.findByActiveTrueOrderByNameAsc().size(),
+                enrollmentRepository.countByAcademicYearIdAndStatus(year.getId(), EnrollmentStatus.ACTIVE),
+                announcementService.latestForCurrentUser(ANNOUNCEMENT_LIMIT).size(),
+                userRepository.count(),
+                occupancy,
+                announcementService.latestForCurrentUser(ANNOUNCEMENT_LIMIT));
+    }
+
+    private AttendanceSummaryResponse attendanceSummary(Long studentId, Long academicYearId) {
+        Map<AttendanceStatus, Long> counts = new EnumMap<>(AttendanceStatus.class);
+        attendanceRecordRepository.summarizeByStudent(studentId, academicYearId).forEach(row ->
+                counts.put((AttendanceStatus) row[0], ((Number) row[1]).longValue()));
+
+        return AttendanceSummaryResponse.of(
+                counts.getOrDefault(AttendanceStatus.PRESENT, 0L),
+                counts.getOrDefault(AttendanceStatus.LATE, 0L),
+                counts.getOrDefault(AttendanceStatus.ABSENT, 0L),
+                counts.getOrDefault(AttendanceStatus.JUSTIFIED, 0L));
+    }
+}
