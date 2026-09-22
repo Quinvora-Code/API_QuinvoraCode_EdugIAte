@@ -79,4 +79,6 @@ public interface AnnouncementRepository extends JpaRepository<Announcement, Long
     Page<Announcement> findAllFiltered(AnnouncementStatus status, AnnouncementAudience audience, Pageable pageable);
 
     List<Announcement> findTop5ByStatusOrderByPublishedAtDesc(AnnouncementStatus status);
+
+    long countByStatus(AnnouncementStatus status);
 }

@@ -29,7 +29,10 @@ public class CourseServiceImpl implements CourseService {
     @Override
     @Transactional(readOnly = true)
     public PageResponse<CourseResponse> search(String search, Boolean active, Pageable pageable) {
-        return PageResponse.from(courseRepository.search(search, active, pageable), academicMapper::toResponse);
+        String pattern = search == null || search.isBlank()
+                ? "%"
+                : "%" + search.trim().toLowerCase(Locale.ROOT) + "%";
+        return PageResponse.from(courseRepository.search(pattern, active, pageable), academicMapper::toResponse);
     }
 
     @Override

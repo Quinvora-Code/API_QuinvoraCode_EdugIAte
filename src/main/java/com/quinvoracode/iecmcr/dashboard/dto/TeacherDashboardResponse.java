@@ -15,6 +15,15 @@ public record TeacherDashboardResponse(
         long draftAssignments,
         long submissionsPendingReview,
         long pendingAttendanceSessions,
+        Double attendanceRate,
+        Double averageScore,
+        long atRiskCount,
+        long watchCount,
+        List<ChartPoint> sectionAttendance,
+        List<ChartPoint> attendanceTrend,
+        List<ChartPoint> gradeBands,
+        List<AssignmentProgressResponse> assignmentProgress,
+        List<StudentPerformanceResponse> studentsAtRisk,
         List<TeacherClassResponse> todayClasses,
         List<AnnouncementResponse> announcements
 ) {

@@ -21,11 +21,12 @@ public interface CourseRepository extends JpaRepository<Course, Long> {
 
     List<Course> findByActiveTrueOrderByNameAsc();
 
+    long countByActiveTrue();
+
     @Query("""
             SELECT c FROM Course c
-            WHERE (:search IS NULL OR LOWER(c.name) LIKE LOWER(CONCAT('%', :search, '%'))
-                   OR LOWER(c.code) LIKE LOWER(CONCAT('%', :search, '%')))
+            WHERE (LOWER(c.name) LIKE :pattern OR LOWER(c.code) LIKE :pattern)
               AND (:active IS NULL OR c.active = :active)
             """)
-    Page<Course> search(String search, Boolean active, Pageable pageable);
+    Page<Course> search(String pattern, Boolean active, Pageable pageable);
 }

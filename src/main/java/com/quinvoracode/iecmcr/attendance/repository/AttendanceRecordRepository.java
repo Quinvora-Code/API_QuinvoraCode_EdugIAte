@@ -29,6 +29,7 @@ public interface AttendanceRecordRepository extends JpaRepository<AttendanceReco
             JOIN FETCH s.courseAssignment ca
             JOIN FETCH ca.course
             WHERE r.student.id = :studentId
+              AND s.status <> com.quinvoracode.iecmcr.attendance.enums.AttendanceSessionStatus.OPEN
               AND (:courseAssignmentId IS NULL OR ca.id = :courseAssignmentId)
               AND (:from IS NULL OR s.sessionDate >= :from)
               AND (:to IS NULL OR s.sessionDate <= :to)
@@ -39,6 +40,7 @@ public interface AttendanceRecordRepository extends JpaRepository<AttendanceReco
     @Query("""
             SELECT r.status, COUNT(r) FROM AttendanceRecord r
             WHERE r.student.id = :studentId
+              AND r.attendanceSession.status <> com.quinvoracode.iecmcr.attendance.enums.AttendanceSessionStatus.OPEN
               AND r.attendanceSession.courseAssignment.section.academicYear.id = :academicYearId
             GROUP BY r.status
             """)
@@ -47,6 +49,7 @@ public interface AttendanceRecordRepository extends JpaRepository<AttendanceReco
     @Query("""
             SELECT r.status, COUNT(r) FROM AttendanceRecord r
             WHERE r.attendanceSession.courseAssignment.id = :courseAssignmentId
+              AND r.attendanceSession.status <> com.quinvoracode.iecmcr.attendance.enums.AttendanceSessionStatus.OPEN
             GROUP BY r.status
             """)
     List<Object[]> summarizeByCourseAssignment(Long courseAssignmentId);

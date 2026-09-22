@@ -4,6 +4,7 @@ import com.quinvoracode.iecmcr.audit.dto.AuditLogResponse;
 import com.quinvoracode.iecmcr.audit.entity.AuditLog;
 import com.quinvoracode.iecmcr.audit.repository.AuditLogRepository;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
+import com.quinvoracode.iecmcr.audit.specification.AuditLogSpecifications;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.security.core.AppUserDetails;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
@@ -12,6 +13,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,7 +68,12 @@ public class AuditServiceImpl implements AuditService {
     @Transactional(readOnly = true)
     public PageResponse<AuditLogResponse> search(String action, Long userId, OffsetDateTime from, OffsetDateTime to,
                                                  Pageable pageable) {
-        return PageResponse.from(auditLogRepository.search(action, userId, from, to, pageable), log -> new AuditLogResponse(
+        Specification<AuditLog> specification = Specification.allOf(
+                AuditLogSpecifications.withAction(action),
+                AuditLogSpecifications.byUser(userId),
+                AuditLogSpecifications.from(from),
+                AuditLogSpecifications.to(to));
+        return PageResponse.from(auditLogRepository.findAll(specification, pageable), log -> new AuditLogResponse(
                 log.getId(),
                 log.getUser() == null ? null : log.getUser().getId(),
                 log.getUsername(),

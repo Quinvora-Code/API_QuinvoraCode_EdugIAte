@@ -65,4 +65,6 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
     List<Assignment> findUpcomingForSection(Long sectionId, OffsetDateTime from, OffsetDateTime to);
 
     List<Assignment> findByCourseAssignmentIdAndStatus(Long courseAssignmentId, AssignmentStatus status);
+
+    boolean existsByStatus(AssignmentStatus status);
 }

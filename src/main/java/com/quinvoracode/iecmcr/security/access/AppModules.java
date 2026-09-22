@@ -17,6 +17,7 @@ public final class AppModules {
     public static final String TEACHER_ATTENDANCE = "TEACHER_ATTENDANCE";
     public static final String TEACHER_SCHEDULE = "TEACHER_SCHEDULE";
     public static final String TEACHER_COURSES = "TEACHER_COURSES";
+    public static final String TEACHER_REPORTS = "TEACHER_REPORTS";
 
     public static final String ADMIN_STUDENTS = "ADMIN_STUDENTS";
     public static final String ADMIN_TEACHERS = "ADMIN_TEACHERS";
