@@ -1,0 +1,10 @@
+target/
+storage/
+.git/
+.gitignore
+.idea/
+*.iml
+.DS_Store
+docker-compose.yml
+README.md
+HELP.md
