@@ -82,6 +82,10 @@ public class Assignment extends AuditableEntity {
     @Column(name = "published_at")
     private OffsetDateTime publishedAt;
 
+    /** Momento en el que el trabajo se publica solo; null si se publica manualmente. */
+    @Column(name = "scheduled_at")
+    private OffsetDateTime scheduledAt;
+
     @Builder.Default
     @OneToMany(mappedBy = "assignment", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<AssignmentAttachment> attachments = new ArrayList<>();

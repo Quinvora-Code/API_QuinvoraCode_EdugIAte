@@ -151,3 +151,56 @@ cursos.
   Parametros `page`, `size` y `sort`.
 - Fechas en ISO-8601; las horas de horario y asistencia en `HH:mm`.
 - Las propiedades nulas se omiten en las respuestas.
+
+## Asistente de IA (Coxi)
+
+Asistente conversacional integrado en el portal. Vive en `com.quinvoracode.iecmcr.assistant` y usa la
+API de Google Gemini.
+
+### Configuracion
+
+| Variable         | Default                   | Descripcion                                     |
+|------------------|---------------------------|-------------------------------------------------|
+| `GEMINI_API_KEY` | vacio                     | Clave de Gemini. Sin ella el asistente se oculta |
+| `AI_MODEL_FAST`  | `gemini-3.5-flash-lite`   | Modelo del modo rapido                           |
+| `AI_MODEL_DEEP`  | `gemini-3.6-flash`        | Modelo del modo detallado                        |
+| `AI_ENABLED`     | `true`                    | Interruptor general                              |
+
+La clave puede ir en un archivo `.env` en la raiz del modulo (no se versiona); el `application.properties`
+lo importa con `spring.config.import=optional:file:.env[.properties]`.
+
+### Que puede hacer cada rol
+
+Todo sale de los permisos por modulo, asi que direccion lo ajusta desde *Control de Accesos*:
+
+| Modulo          | Permiso      | Significado                                       |
+|-----------------|--------------|---------------------------------------------------|
+| `AI_ASSISTANT`  | ver          | Puede usar el chat                                |
+| `AI_ASSISTANT`  | crear        | Puede pedir borradores y proponer acciones        |
+| `AI_ASSISTANT`  | actualizar   | Puede confirmar las acciones propuestas           |
+| `AI_DATA_QUERY` | ver          | Puede preguntar por los datos del colegio         |
+
+Por defecto: direccion y secretaria consultan datos (cada una con su alcance), docentes redactan y
+proponen, y los alumnos solo conversan (orientacion del portal y apoyo para aprender, nunca la tarea hecha).
+
+### Seguridad de las consultas de datos
+
+`ReadOnlyQueryGuard` revisa el SQL que propone el modelo antes de ejecutarlo: solo `SELECT`, una sola
+sentencia, sin palabras peligrosas, solo sobre las tablas del rol (`DataAccessScope`), con limite de filas
+y `statement_timeout`. La consulta corre en una transaccion de solo lectura y queda registrada en auditoria
+con la accion `AI_DATA_QUERY`. Los usuarios se leen por la vista `vw_assistant_users`, que no expone el hash
+de la contrasenia.
+
+### Acciones y publicacion programada
+
+El asistente nunca escribe en la base por su cuenta: guarda una propuesta en `assistant_actions` y la
+persona la confirma (`POST /assistant/acciones/{id}/confirmar`), momento en el que se ejecuta con los
+servicios normales del portal. Si la propuesta trae fecha de programacion, el anuncio o el trabajo queda en
+borrador con `scheduled_at`; `ScheduledPublisher` lo publica a su hora en nombre de quien lo programo.
+
+### Endpoints
+
+- `GET /assistant/estado` — disponibilidad y permisos del usuario.
+- `POST /assistant/chat` — conversacion; responde en NDJSON (`texto`, `datos`, `formulario`, `accion`, `fin`, `error`).
+- `GET /assistant/acciones` — propuestas pendientes.
+- `POST /assistant/acciones/{id}/confirmar` · `POST /assistant/acciones/{id}/descartar`.

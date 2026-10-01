@@ -67,4 +67,7 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
     List<Assignment> findByCourseAssignmentIdAndStatus(Long courseAssignmentId, AssignmentStatus status);
 
     boolean existsByStatus(AssignmentStatus status);
+
+    /** Trabajos en borrador cuya hora de publicacion programada ya llego. */
+    List<Assignment> findByStatusAndScheduledAtLessThanEqual(AssignmentStatus status, OffsetDateTime momento);
 }

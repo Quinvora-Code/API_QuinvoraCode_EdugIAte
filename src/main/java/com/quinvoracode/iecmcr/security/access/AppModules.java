@@ -31,6 +31,9 @@ public final class AppModules {
     public static final String ADMIN_ATTENDANCE_SETTINGS = "ADMIN_ATTENDANCE_SETTINGS";
     public static final String ADMIN_REPORTS = "ADMIN_REPORTS";
 
+    public static final String AI_ASSISTANT = "AI_ASSISTANT";
+    public static final String AI_DATA_QUERY = "AI_DATA_QUERY";
+
     public static final String ADMIN_USERS = "ADMIN_USERS";
     public static final String ADMIN_ACCESS_CONTROL = "ADMIN_ACCESS_CONTROL";
     public static final String ADMIN_AUDIT = "ADMIN_AUDIT";

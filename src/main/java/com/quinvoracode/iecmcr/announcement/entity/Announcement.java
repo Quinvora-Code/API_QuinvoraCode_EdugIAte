@@ -74,6 +74,10 @@ public class Announcement extends AuditableEntity {
     @Column(name = "published_at")
     private OffsetDateTime publishedAt;
 
+    /** Momento en el que el anuncio se publica solo; null si se publica manualmente. */
+    @Column(name = "scheduled_at")
+    private OffsetDateTime scheduledAt;
+
     @Column(name = "expires_at")
     private OffsetDateTime expiresAt;
 

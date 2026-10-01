@@ -81,4 +81,7 @@ public interface AnnouncementRepository extends JpaRepository<Announcement, Long
     List<Announcement> findTop5ByStatusOrderByPublishedAtDesc(AnnouncementStatus status);
 
     long countByStatus(AnnouncementStatus status);
+
+    /** Anuncios en borrador cuya hora de publicacion programada ya llego. */
+    List<Announcement> findByStatusAndScheduledAtLessThanEqual(AnnouncementStatus status, OffsetDateTime momento);
 }
