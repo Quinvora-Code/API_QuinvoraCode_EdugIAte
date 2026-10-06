@@ -18,6 +18,8 @@ public interface AssignmentService {
 
     AssignmentResponse get(Long assignmentId);
 
+    void assertCanView(Long assignmentId);
+
     AssignmentResponse create(AssignmentRequest request);
 
     AssignmentResponse update(Long assignmentId, AssignmentRequest request);

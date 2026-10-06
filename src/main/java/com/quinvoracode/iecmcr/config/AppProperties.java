@@ -46,11 +46,13 @@ public record AppProperties(
     }
 
     public record Storage(
+            String provider,
             String root,
             long maxFileSizeMb,
             List<String> allowedExtensions,
             List<String> allowedImageExtensions,
-            long maxImageSizeMb
+            long maxImageSizeMb,
+            R2 r2
     ) {
 
         public long maxFileSizeBytes() {
@@ -59,6 +61,13 @@ public record AppProperties(
 
         public long maxImageSizeBytes() {
             return maxImageSizeMb * 1024L * 1024L;
+        }
+
+        public record R2(String accountId, String accessKeyId, String secretAccessKey, String bucket) {
+
+            public String endpoint() {
+                return "https://" + accountId + ".r2.cloudflarestorage.com";
+            }
         }
     }
 

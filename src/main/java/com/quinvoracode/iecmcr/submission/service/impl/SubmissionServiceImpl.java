@@ -92,6 +92,12 @@ public class SubmissionServiceImpl implements SubmissionService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public void assertCanView(Long submissionId) {
+        assertCanRead(require(submissionId));
+    }
+
+    @Override
     @Transactional
     public AttachmentResponse addFile(Long submissionId, MultipartFile file, String label) {
         Submission submission = requireOwnedByCurrentStudent(submissionId);

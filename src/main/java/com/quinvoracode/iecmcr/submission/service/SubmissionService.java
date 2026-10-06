@@ -23,6 +23,8 @@ public interface SubmissionService {
 
     SubmissionResponse get(Long submissionId);
 
+    void assertCanView(Long submissionId);
+
     AttachmentResponse addFile(Long submissionId, MultipartFile file, String label);
 
     AttachmentResponse addLink(Long submissionId, LinkAttachmentRequest request);

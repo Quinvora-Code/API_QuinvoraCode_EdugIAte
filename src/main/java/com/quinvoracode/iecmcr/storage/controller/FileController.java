@@ -1,6 +1,7 @@
 package com.quinvoracode.iecmcr.storage.controller;
 
 import com.quinvoracode.iecmcr.storage.dto.StoredFile;
+import com.quinvoracode.iecmcr.storage.service.FileAccessService;
 import com.quinvoracode.iecmcr.storage.service.StorageService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -24,10 +25,12 @@ import java.nio.charset.StandardCharsets;
 public class FileController {
 
     private final StorageService storageService;
+    private final FileAccessService fileAccessService;
 
     @Operation(summary = "Descarga un archivo almacenado")
     @GetMapping("/{fileId}/download")
     public ResponseEntity<Resource> download(@PathVariable Long fileId) {
+        fileAccessService.assertCanRead(fileId);
         StoredFile stored = storageService.download(fileId);
         ContentDisposition disposition = ContentDisposition.attachment()
                 .filename(stored.originalName(), StandardCharsets.UTF_8)

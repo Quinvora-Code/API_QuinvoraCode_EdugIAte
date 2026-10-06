@@ -28,3 +28,18 @@ services:
         sync: false
       - key: STORAGE_ROOT
         value: /app/storage
+      - key: STORAGE_PROVIDER
+        value: r2
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        value: iecmcr-archivos
+      # Asistente de IA: sin esta clave el asistente queda oculto para todos los roles
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AI_ENABLED
+        value: "true"

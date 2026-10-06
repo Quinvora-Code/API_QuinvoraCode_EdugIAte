@@ -33,7 +33,12 @@ El puerto lo entrega Render en la variable `PORT` y la aplicacion ya la respeta.
 | `JWT_SECRET` | 64 caracteres hexadecimales aleatorios | `openssl rand -hex 32`. Si cambia, todas las sesiones activas se invalidan |
 | `DEFAULT_PASSWORD` | contrasenia inicial de las cuentas nuevas | La usa el usuario `director` del primer arranque y cada cuenta que cree secretaria |
 | `CORS_ORIGINS` | `https://<sitio-del-frontend>.onrender.com` | Sin barra final. Se pueden listar varios separados por coma |
-| `STORAGE_ROOT` | `/app/storage` | Ver la seccion de archivos adjuntos |
+| `STORAGE_PROVIDER` | `r2` | Guarda los adjuntos en Cloudflare R2. Ver la seccion de archivos adjuntos |
+| `R2_ACCOUNT_ID` | Account ID de Cloudflare | Aparece en R2 > Account details |
+| `R2_ACCESS_KEY_ID` | Access Key ID del token de R2 | Marcar como secreta |
+| `R2_SECRET_ACCESS_KEY` | Secret Access Key del token de R2 | Marcar como secreta |
+| `R2_BUCKET` | `iecmcr-archivos` | Bucket privado, sin acceso publico |
+| `STORAGE_ROOT` | `/app/storage` | Solo se usa con `STORAGE_PROVIDER=local` |
 
 La cadena que entrega Neon (`postgresql://usuario:clave@host/base?sslmode=require&channel_binding=require`)
 no sirve tal cual: hay que separarla en `DB_URL`, `DB_USER` y `DB_PASSWORD` como muestra la tabla.
@@ -51,10 +56,11 @@ no sirve tal cual: hay que separarla en `DB_URL`, `DB_USER` y `DB_PASSWORD` como
 tarda entre 30 y 60 segundos en responder mientras el contenedor vuelve a levantar (la aplicacion en si
 arranca en ~6 segundos). Para un portal de uso diario conviene el plan Starter.
 
-**Los archivos adjuntos son efimeros.** Con `STORAGE_ROOT=/app/storage` los trabajos, materiales e
-imagenes de anuncios viven en el disco del contenedor y se pierden en cada despliegue o reinicio. Los
-registros en la base (notas, asistencias, entregas) no se ven afectados. Para conservarlos hay que
-agregar un **Disk** de Render (plan de pago), montarlo en `/var/data` y poner `STORAGE_ROOT=/var/data/storage`.
+**Los archivos adjuntos van a Cloudflare R2.** El disco del contenedor de Render se borra en cada
+despliegue o reinicio, por eso en produccion se usa `STORAGE_PROVIDER=r2`. El bucket es privado: los
+archivos siempre pasan por `/api/files/{id}/download`, que valida la sesion y que el usuario pueda ver el
+trabajo o la entrega a la que pertenece el archivo. El plan gratuito de R2 incluye 10 GB y no cobra por
+descargas. Si faltan variables `R2_*` con `STORAGE_PROVIDER=r2`, la aplicacion no arranca y lo indica en el log.
 
 **Neon tambien se suspende.** La primera consulta despues de un rato ociosa tarda unos segundos; el
 timeout de conexion del pool es de 20 segundos, suficiente para ese despertar.

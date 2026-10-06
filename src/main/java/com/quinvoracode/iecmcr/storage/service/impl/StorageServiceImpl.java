@@ -11,21 +11,18 @@ import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
 import com.quinvoracode.iecmcr.storage.dto.StoredFile;
 import com.quinvoracode.iecmcr.storage.entity.FileObject;
 import com.quinvoracode.iecmcr.storage.enums.FileScope;
+import com.quinvoracode.iecmcr.storage.provider.FileStorageProvider;
 import com.quinvoracode.iecmcr.storage.repository.FileObjectRepository;
 import com.quinvoracode.iecmcr.storage.service.StorageService;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -35,23 +32,22 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
-@Slf4j
 @Service
 public class StorageServiceImpl implements StorageService {
 
     private final FileObjectRepository fileObjectRepository;
     private final UserRepository userRepository;
+    private final FileStorageProvider provider;
     private final AppProperties.Storage properties;
-    private final Path root;
 
     public StorageServiceImpl(FileObjectRepository fileObjectRepository,
                               UserRepository userRepository,
+                              FileStorageProvider provider,
                               AppProperties appProperties) {
         this.fileObjectRepository = fileObjectRepository;
         this.userRepository = userRepository;
+        this.provider = provider;
         this.properties = appProperties.storage();
-        this.root = Paths.get(properties.root()).toAbsolutePath().normalize();
-        createRootDirectory();
     }
 
     @Override
@@ -79,11 +75,7 @@ public class StorageServiceImpl implements StorageService {
     @Transactional(readOnly = true)
     public StoredFile download(Long fileId) {
         FileObject fileObject = require(fileId);
-        Path path = root.resolve(fileObject.getRelativePath()).normalize();
-        if (!path.startsWith(root) || !Files.exists(path)) {
-            throw new ResourceNotFoundException("El archivo ya no se encuentra disponible");
-        }
-        return new StoredFile(new FileSystemResource(path), fileObject.getOriginalName(),
+        return new StoredFile(provider.get(fileObject.getRelativePath()), fileObject.getOriginalName(),
                 fileObject.getContentType(), fileObject.getSizeBytes());
     }
 
@@ -91,15 +83,9 @@ public class StorageServiceImpl implements StorageService {
     @Transactional
     public void delete(Long fileId) {
         FileObject fileObject = require(fileId);
-        Path path = root.resolve(fileObject.getRelativePath()).normalize();
-        try {
-            if (path.startsWith(root)) {
-                Files.deleteIfExists(path);
-            }
-        } catch (IOException ex) {
-            log.warn("No se pudo eliminar el archivo fisico {}", path, ex);
-        }
+        String key = fileObject.getRelativePath();
         fileObjectRepository.delete(fileObject);
+        afterCommit(() -> provider.delete(key));
     }
 
     private FileObject store(MultipartFile file, FileScope scope, List<String> allowedExtensions,
@@ -123,34 +109,60 @@ public class StorageServiceImpl implements StorageService {
         String folder = "%s/%d/%02d".formatted(scope.name().toLowerCase(Locale.ROOT), today.getYear(), today.getMonthValue());
         String storedName = UUID.randomUUID() + "." + extension;
         String relativePath = folder + "/" + storedName;
-        Path target = root.resolve(relativePath).normalize();
+        String contentType = file.getContentType() == null ? "application/octet-stream" : file.getContentType();
 
         String checksum;
         try {
-            Files.createDirectories(target.getParent());
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (InputStream input = file.getInputStream();
                  DigestInputStream digestStream = new DigestInputStream(input, digest)) {
-                Files.copy(digestStream, target, StandardCopyOption.REPLACE_EXISTING);
+                provider.put(relativePath, digestStream, file.getSize(), contentType);
             }
             checksum = HexFormat.of().formatHex(digest.digest());
         } catch (IOException | NoSuchAlgorithmException ex) {
             throw new ApiException(ErrorCode.STORAGE_FAILURE, "No se pudo almacenar el archivo", ex);
         }
+        afterRollback(() -> provider.delete(relativePath));
 
-        User uploader = resolveUploader();
         FileObject fileObject = FileObject.builder()
                 .originalName(originalName)
                 .storedName(storedName)
                 .relativePath(relativePath)
-                .contentType(file.getContentType() == null ? "application/octet-stream" : file.getContentType())
+                .contentType(contentType)
                 .extension(extension)
                 .sizeBytes(file.getSize())
                 .checksum(checksum)
                 .scope(scope)
-                .uploadedBy(uploader)
+                .uploadedBy(resolveUploader())
                 .build();
         return fileObjectRepository.save(fileObject);
+    }
+
+    private void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
+    }
+
+    private void afterRollback(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    action.run();
+                }
+            }
+        });
     }
 
     private User resolveUploader() {
@@ -164,13 +176,5 @@ public class StorageServiceImpl implements StorageService {
             throw new BusinessException("El archivo debe tener una extension valida");
         }
         return filename.substring(index + 1).toLowerCase(Locale.ROOT);
-    }
-
-    private void createRootDirectory() {
-        try {
-            Files.createDirectories(root);
-        } catch (IOException ex) {
-            throw new IllegalStateException("No se pudo crear el directorio de almacenamiento " + root, ex);
-        }
     }
 }

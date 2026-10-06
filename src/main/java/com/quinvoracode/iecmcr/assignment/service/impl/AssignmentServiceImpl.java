@@ -93,13 +93,13 @@ public class AssignmentServiceImpl implements AssignmentService {
     @Transactional(readOnly = true)
     public AssignmentResponse get(Long assignmentId) {
         Assignment assignment = require(assignmentId);
-        AppUserDetails user = SecurityUtils.currentUser();
-        boolean teacherView = user.getTeacherId() != null
-                && assignment.getCourseAssignment().getTeacher().getId().equals(user.getTeacherId());
-        if (!teacherView && !user.getRoleCode().isAdministrative()) {
-            assertVisibleToStudent(assignment);
-        }
-        return toResponse(assignment, teacherView || user.getRoleCode().isAdministrative());
+        return toResponse(assignment, assertReadable(assignment));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertCanView(Long assignmentId) {
+        assertReadable(require(assignmentId));
     }
 
     @Override
@@ -210,6 +210,13 @@ public class AssignmentServiceImpl implements AssignmentService {
             throw new BusinessException("No se puede eliminar un trabajo con entregas registradas");
         }
         if (assignment.getStatus() == AssignmentStatus.DRAFT) {
+            List<AssignmentAttachment> attachments = attachmentRepository.findByAssignmentId(assignmentId);
+            List<Long> fileIds = attachments.stream()
+                    .filter(attachment -> attachment.getFile() != null)
+                    .map(attachment -> attachment.getFile().getId())
+                    .toList();
+            attachmentRepository.deleteAll(attachments);
+            fileIds.forEach(storageService::delete);
             assignmentRepository.delete(assignment);
         } else {
             assignment.setStatus(AssignmentStatus.ARCHIVED);
@@ -382,6 +389,17 @@ public class AssignmentServiceImpl implements AssignmentService {
         if (!request.dueDate().isAfter(request.startDate())) {
             throw new BusinessException("La fecha de entrega debe ser posterior a la fecha de inicio");
         }
+    }
+
+    private boolean assertReadable(Assignment assignment) {
+        AppUserDetails user = SecurityUtils.currentUser();
+        boolean teacherView = user.getTeacherId() != null
+                && assignment.getCourseAssignment().getTeacher().getId().equals(user.getTeacherId());
+        if (teacherView || user.getRoleCode().isAdministrative()) {
+            return true;
+        }
+        assertVisibleToStudent(assignment);
+        return false;
     }
 
     private void assertVisibleToStudent(Assignment assignment) {
