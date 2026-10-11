@@ -2,6 +2,7 @@ package com.quinvoracode.iecmcr.teacher.service.impl;
 
 import com.quinvoracode.iecmcr.academic.repository.CourseAssignmentRepository;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
+import com.quinvoracode.iecmcr.auth.repository.RefreshTokenRepository;
 import com.quinvoracode.iecmcr.config.AppProperties;
 import com.quinvoracode.iecmcr.identity.entity.Person;
 import com.quinvoracode.iecmcr.identity.enums.RoleCode;
@@ -11,6 +12,7 @@ import com.quinvoracode.iecmcr.identity.repository.PersonRepository;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.identity.service.UserService;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
+import com.quinvoracode.iecmcr.security.core.UserPrincipalService;
 import com.quinvoracode.iecmcr.shared.dto.PageResponse;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ConflictException;
@@ -31,6 +33,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 @Service
@@ -48,6 +51,8 @@ public class TeacherServiceImpl implements TeacherService {
     private final TeacherMapper teacherMapper;
     private final AuditService auditService;
     private final AppProperties appProperties;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final UserPrincipalService userPrincipalService;
 
     @Override
     @Transactional(readOnly = true)
@@ -139,8 +144,14 @@ public class TeacherServiceImpl implements TeacherService {
             }
         }
         teacher.setStatus(status);
-        userRepository.findByPersonId(teacher.getPerson().getId()).ifPresent(user ->
-                user.setStatus(status == TeacherStatus.ACTIVE ? UserStatus.ACTIVE : UserStatus.INACTIVE));
+        userRepository.findByPersonId(teacher.getPerson().getId()).ifPresent(user -> {
+            user.setStatus(status == TeacherStatus.ACTIVE ? UserStatus.ACTIVE : UserStatus.INACTIVE);
+            // Sin esto el docente desactivado seguia usando el portal hasta que vencieran la cache y sus tokens
+            if (status != TeacherStatus.ACTIVE) {
+                refreshTokenRepository.revokeAllForUser(user.getId(), OffsetDateTime.now());
+            }
+            userPrincipalService.evict(user.getId());
+        });
 
         auditService.record("TEACHER_STATUS_CHANGED", "Teacher", teacherId, "Nuevo estado: " + status);
         return toResponse(teacher);
