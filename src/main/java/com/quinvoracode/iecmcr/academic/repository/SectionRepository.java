@@ -1,7 +1,9 @@
 package com.quinvoracode.iecmcr.academic.repository;
 
 import com.quinvoracode.iecmcr.academic.entity.Section;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
@@ -20,6 +22,11 @@ public interface SectionRepository extends JpaRepository<Section, Long> {
             ORDER BY g.ordinal ASC, s.name ASC
             """)
     List<Section> findByAcademicYear(Long academicYearId, boolean onlyActive);
+
+    /** Bloquea el salon mientras se matricula: dos matriculas simultaneas no superan la capacidad. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM Section s WHERE s.id = :id")
+    Optional<Section> lockById(Long id);
 
     Optional<Section> findByAcademicYearIdAndGradeIdAndName(Long academicYearId, Long gradeId, String name);
 
