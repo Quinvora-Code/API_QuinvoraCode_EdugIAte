@@ -1,6 +1,7 @@
 package com.quinvoracode.iecmcr.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.util.List;
 
@@ -42,7 +43,12 @@ public record AppProperties(
     ) {
     }
 
-    public record Security(String defaultPassword, int maxFailedAttempts, int lockDurationMinutes) {
+    public record Security(
+            String defaultPassword,
+            int maxFailedAttempts,
+            int lockDurationMinutes,
+            @DefaultValue("10") int bcryptStrength
+    ) {
     }
 
     public record Storage(
