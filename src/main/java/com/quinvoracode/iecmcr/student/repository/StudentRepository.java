@@ -14,6 +14,9 @@ public interface StudentRepository extends JpaRepository<Student, Long>, JpaSpec
 
     Optional<Student> findByPersonId(Long personId);
 
+    @Query("SELECT s.id FROM Student s WHERE s.person.id = :personId")
+    Optional<Long> findIdByPersonId(Long personId);
+
     Optional<Student> findByStudentCode(String studentCode);
 
     boolean existsByStudentCode(String studentCode);
