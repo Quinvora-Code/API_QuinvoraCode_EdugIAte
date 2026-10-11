@@ -15,11 +15,12 @@ import com.quinvoracode.iecmcr.shared.dto.PageResponse;
 import com.quinvoracode.iecmcr.shared.exception.AccessDeniedOperationException;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
+import com.quinvoracode.iecmcr.shared.tx.Transactions;
+import com.quinvoracode.iecmcr.storage.dto.PendingUpload;
 import com.quinvoracode.iecmcr.storage.entity.FileObject;
 import com.quinvoracode.iecmcr.storage.enums.AttachmentType;
 import com.quinvoracode.iecmcr.storage.enums.FileScope;
 import com.quinvoracode.iecmcr.storage.service.StorageService;
-import com.quinvoracode.iecmcr.student.repository.StudentRepository;
 import com.quinvoracode.iecmcr.submission.dto.GradeSubmissionRequest;
 import com.quinvoracode.iecmcr.submission.dto.SubmissionResponse;
 import com.quinvoracode.iecmcr.submission.dto.SubmitRequest;
@@ -32,6 +33,7 @@ import com.quinvoracode.iecmcr.submission.repository.SubmissionRepository;
 import com.quinvoracode.iecmcr.submission.service.SubmissionService;
 import com.quinvoracode.iecmcr.teacher.repository.TeacherRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +43,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -49,27 +54,33 @@ public class SubmissionServiceImpl implements SubmissionService {
     private final SubmissionRepository submissionRepository;
     private final SubmissionAttachmentRepository attachmentRepository;
     private final TeacherRepository teacherRepository;
-    private final StudentRepository studentRepository;
     private final UserRepository userRepository;
     private final AssignmentService assignmentService;
     private final StorageService storageService;
     private final NotificationService notificationService;
     private final SubmissionMapper submissionMapper;
     private final AuditService auditService;
+    private final Transactions transactions;
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<SubmissionResponse> listForCurrentStudent(SubmissionStatus status, Pageable pageable) {
         Long studentId = SecurityUtils.currentStudentId();
-        return PageResponse.from(submissionRepository.findByStudent(studentId, status, pageable), this::toResponse);
+        Page<Submission> page = submissionRepository.findByStudent(studentId, status, pageable);
+        Map<Long, List<SubmissionAttachment>> attachments = attachmentsOf(page.getContent());
+        return PageResponse.from(page, submission -> submissionMapper.toResponse(submission,
+                attachments.getOrDefault(submission.getId(), List.of())));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<SubmissionResponse> listByAssignment(Long assignmentId, SubmissionStatus status) {
         assignmentService.requireOwned(assignmentId);
-        return submissionRepository.findByAssignment(assignmentId, status).stream()
-                .map(this::toResponse)
+        List<Submission> submissions = submissionRepository.findByAssignment(assignmentId, status);
+        Map<Long, List<SubmissionAttachment>> attachments = attachmentsOf(submissions);
+        return submissions.stream()
+                .map(submission -> submissionMapper.toResponse(submission,
+                        attachments.getOrDefault(submission.getId(), List.of())))
                 .toList();
     }
 
@@ -77,10 +88,16 @@ public class SubmissionServiceImpl implements SubmissionService {
     @Transactional
     public SubmissionResponse getMySubmission(Long assignmentId) {
         Long studentId = SecurityUtils.currentStudentId();
+        Optional<Submission> existing = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId);
+        if (existing.isPresent()) {
+            return toResponse(existing.get());
+        }
+        // Antes se creaba la entrega para cualquier id, incluso borradores o trabajos de otro salon
         Assignment assignment = assignmentService.require(assignmentId);
-        Submission submission = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
-                .orElseGet(() -> createPendingSubmission(assignment, studentId));
-        return toResponse(submission);
+        assignmentService.assertCanView(assignment);
+        submissionRepository.createPendingIfAbsent(assignmentId, studentId, SecurityUtils.currentUserIdOrNull());
+        return toResponse(submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Entrega del trabajo", assignmentId)));
     }
 
     @Override
@@ -97,21 +114,32 @@ public class SubmissionServiceImpl implements SubmissionService {
         assertCanRead(require(submissionId));
     }
 
+    /**
+     * El archivo se sube al almacenamiento sin transaccion abierta; antes cada subida retenia una conexion del
+     * pool durante toda la transferencia y, cerca de la hora de entrega, el pool se agotaba.
+     */
     @Override
-    @Transactional
     public AttachmentResponse addFile(Long submissionId, MultipartFile file, String label) {
-        Submission submission = requireOwnedByCurrentStudent(submissionId);
-        assertEditable(submission);
-
-        FileObject stored = storageService.storeDocument(file, FileScope.SUBMISSION);
-        SubmissionAttachment attachment = attachmentRepository.save(SubmissionAttachment.builder()
-                .submission(submission)
-                .type(AttachmentType.FILE)
-                .file(stored)
-                .label(label == null || label.isBlank() ? stored.getOriginalName() : label)
-                .createdAt(OffsetDateTime.now())
-                .build());
-        return submissionMapper.toResponse(attachment);
+        transactions.read(() -> assertEditable(requireOwnedByCurrentStudent(submissionId)));
+        PendingUpload upload = storageService.uploadDocument(file, FileScope.SUBMISSION);
+        try {
+            return transactions.write(() -> {
+                Submission submission = requireOwnedByCurrentStudent(submissionId);
+                assertEditable(submission);
+                FileObject stored = storageService.register(upload);
+                SubmissionAttachment attachment = attachmentRepository.save(SubmissionAttachment.builder()
+                        .submission(submission)
+                        .type(AttachmentType.FILE)
+                        .file(stored)
+                        .label(label == null || label.isBlank() ? stored.getOriginalName() : label)
+                        .createdAt(OffsetDateTime.now())
+                        .build());
+                return submissionMapper.toResponse(attachment);
+            });
+        } catch (RuntimeException ex) {
+            storageService.discard(upload);
+            throw ex;
+        }
     }
 
     @Override
@@ -155,8 +183,7 @@ public class SubmissionServiceImpl implements SubmissionService {
         Assignment assignment = submission.getAssignment();
         assertEditable(submission);
 
-        if (assignment.getType() != AssignmentType.QUIZ
-                && attachmentRepository.findBySubmissionId(submissionId).isEmpty()) {
+        if (assignment.getType() != AssignmentType.QUIZ && !attachmentRepository.existsBySubmissionId(submissionId)) {
             throw new BusinessException("Debe adjuntar al menos un archivo o enlace antes de enviar el trabajo");
         }
 
@@ -220,15 +247,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         return score.multiply(factor).setScale(2, RoundingMode.HALF_UP);
     }
 
-    private Submission createPendingSubmission(Assignment assignment, Long studentId) {
-        return submissionRepository.save(Submission.builder()
-                .assignment(assignment)
-                .student(studentRepository.getReferenceById(studentId))
-                .status(SubmissionStatus.PENDING)
-                .late(false)
-                .build());
-    }
-
     private void assertEditable(Submission submission) {
         Assignment assignment = submission.getAssignment();
         if (submission.getStatus() == SubmissionStatus.GRADED || submission.getStatus() == SubmissionStatus.RETURNED) {
@@ -256,8 +274,8 @@ public class SubmissionServiceImpl implements SubmissionService {
 
     private void notifyTeacher(Submission submission) {
         Long personId = submission.getAssignment().getCourseAssignment().getTeacher().getPerson().getId();
-        userRepository.findByPersonId(personId).ifPresent(user -> notificationService.push(
-                user.getId(),
+        userRepository.findIdByPersonId(personId).ifPresent(userId -> notificationService.push(
+                userId,
                 NotificationType.SUBMISSION_RECEIVED,
                 "Nueva entrega recibida",
                 "%s entrego %s".formatted(
@@ -268,12 +286,21 @@ public class SubmissionServiceImpl implements SubmissionService {
 
     private void notifyStudent(Submission submission) {
         Long personId = submission.getStudent().getPerson().getId();
-        userRepository.findByPersonId(personId).ifPresent(user -> notificationService.push(
-                user.getId(),
+        userRepository.findIdByPersonId(personId).ifPresent(userId -> notificationService.push(
+                userId,
                 NotificationType.SUBMISSION_GRADED,
                 "Tu trabajo fue calificado",
                 "%s: %s puntos".formatted(submission.getAssignment().getTitle(), submission.getScore()),
                 "Submission", submission.getId()));
+    }
+
+    private Map<Long, List<SubmissionAttachment>> attachmentsOf(List<Submission> submissions) {
+        if (submissions.isEmpty()) {
+            return Map.of();
+        }
+        return attachmentRepository.findBySubmissionIdIn(submissions.stream().map(Submission::getId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(attachment -> attachment.getSubmission().getId()));
     }
 
     private SubmissionResponse toResponse(Submission submission) {
