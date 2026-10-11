@@ -37,6 +37,7 @@ Copie `.env.example` y ajuste los valores. En desarrollo basta con exportar lo q
 | `DEFAULT_PASSWORD` | `Cmcr2026$`                    | Contrasenia inicial de las credenciales generadas |
 | `STORAGE_ROOT`     | `./storage`                    | Raiz del almacenamiento de archivos              |
 | `CORS_ORIGINS`     | `http://localhost:4200`        | Origenes permitidos para el frontend             |
+| `BCRYPT_STRENGTH`  | `10`                           | Costo de BCrypt de las contrasenias              |
 
 > En produccion `JWT_SECRET` y `DEFAULT_PASSWORD` son obligatorios.
 
@@ -162,6 +163,8 @@ API de Google Gemini.
 | Variable         | Default                   | Descripcion                                     |
 |------------------|---------------------------|-------------------------------------------------|
 | `GEMINI_API_KEY` | vacio                     | Clave de Gemini. Sin ella el asistente se oculta |
+| `AI_MAX_CONCURRENT` | `20`                   | Conversaciones simultaneas con el modelo         |
+| `AI_MAX_PER_MINUTE` | `8`                    | Mensajes por minuto de cada usuario              |
 | `AI_MODEL_FAST`  | `gemini-3.5-flash-lite`   | Modelo del modo rapido                           |
 | `AI_MODEL_DEEP`  | `gemini-3.6-flash`        | Modelo del modo detallado                        |
 | `AI_ENABLED`     | `true`                    | Interruptor general                              |
