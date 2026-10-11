@@ -13,7 +13,6 @@ import com.quinvoracode.iecmcr.security.core.SecurityUtils;
 import com.quinvoracode.iecmcr.shared.exception.AccessDeniedOperationException;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
-import com.quinvoracode.iecmcr.student.repository.StudentRepository;
 import com.quinvoracode.iecmcr.submission.dto.QuizAnswerRequest;
 import com.quinvoracode.iecmcr.submission.dto.QuizAnswerResponse;
 import com.quinvoracode.iecmcr.submission.dto.QuizAttemptResponse;
@@ -33,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.List;
@@ -45,9 +45,10 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class QuizAttemptServiceImpl implements QuizAttemptService {
 
+    private static final Duration SUBMIT_GRACE = Duration.ofSeconds(60);
+
     private final QuizAttemptRepository quizAttemptRepository;
     private final SubmissionRepository submissionRepository;
-    private final StudentRepository studentRepository;
     private final AssignmentService assignmentService;
     private final QuizService quizService;
     private final AuditService auditService;
@@ -60,24 +61,26 @@ public class QuizAttemptServiceImpl implements QuizAttemptService {
         if (assignment.getType() != AssignmentType.QUIZ) {
             throw new BusinessException("El trabajo no corresponde a un cuestionario");
         }
+        // Antes cualquier alumno podia iniciar el cuestionario de otro salon conociendo su id
+        assignmentService.assertCanView(assignment);
         if (!assignment.isOpenForSubmission(OffsetDateTime.now())) {
             throw new BusinessException("El cuestionario no esta disponible en este momento");
         }
 
         Quiz quiz = quizService.requireByAssignment(assignmentId);
-        Submission submission = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
-                .orElseGet(() -> submissionRepository.save(Submission.builder()
-                        .assignment(assignment)
-                        .student(studentRepository.getReferenceById(studentId))
-                        .status(SubmissionStatus.PENDING)
-                        .late(false)
-                        .build()));
+        submissionRepository.createPendingIfAbsent(assignmentId, studentId, SecurityUtils.currentUserIdOrNull());
+        Submission submission = submissionRepository.findForUpdate(assignmentId, studentId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Entrega del trabajo", assignmentId));
 
         QuizAttempt inProgress = quizAttemptRepository
                 .findFirstBySubmissionIdAndStatusOrderByAttemptNumberDesc(submission.getId(), AttemptStatus.IN_PROGRESS)
                 .orElse(null);
         if (inProgress != null) {
-            return toResponse(inProgress, quiz);
+            if (!isExpired(inProgress, quiz)) {
+                return toResponse(inProgress, quiz);
+            }
+            // El intento vencio sin enviarse: cuenta como usado y se puede iniciar otro si quedan
+            inProgress.setStatus(AttemptStatus.EXPIRED);
         }
 
         long used = quizAttemptRepository.countBySubmissionId(submission.getId());
@@ -98,26 +101,40 @@ public class QuizAttemptServiceImpl implements QuizAttemptService {
         return toResponse(attempt, quiz);
     }
 
+    /**
+     * Se bloquea la entrega antes de leer el intento, asi un doble envio se procesa una sola vez. Si el
+     * tiempo se agoto, el intento queda EXPIRED aunque la peticion responda con error: antes el rollback
+     * lo dejaba IN_PROGRESS para siempre y el alumno ya no podia enviar ni iniciar otro intento.
+     */
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = QuizTimeExpiredException.class)
     public QuizAttemptResponse submit(Long attemptId, SubmitQuizAttemptRequest request) {
-        QuizAttempt attempt = quizAttemptRepository.findById(attemptId)
+        Long submissionId = quizAttemptRepository.findSubmissionIdById(attemptId)
                 .orElseThrow(() -> ResourceNotFoundException.of("Intento de cuestionario", attemptId));
-        if (!attempt.getSubmission().getStudent().getId().equals(SecurityUtils.currentStudentId())) {
+        Submission submission = submissionRepository.lockById(submissionId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Intento de cuestionario", attemptId));
+        if (!submission.getStudent().getId().equals(SecurityUtils.currentStudentId())) {
             throw new AccessDeniedOperationException("El intento no pertenece al alumno autenticado");
         }
+        QuizAttempt attempt = quizAttemptRepository.findById(attemptId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Intento de cuestionario", attemptId));
         if (attempt.getStatus() != AttemptStatus.IN_PROGRESS) {
             throw new BusinessException("El intento ya fue enviado");
         }
 
         Quiz quiz = attempt.getQuiz();
-        if (isExpired(attempt, quiz)) {
-            attempt.setStatus(AttemptStatus.EXPIRED);
-            throw new BusinessException("El tiempo del cuestionario expiro");
-        }
-
         Map<Long, QuizQuestion> questions = quiz.getQuestions().stream()
                 .collect(Collectors.toMap(QuizQuestion::getId, Function.identity()));
+        for (QuizAnswerRequest answerRequest : request.answers()) {
+            if (!questions.containsKey(answerRequest.questionId())) {
+                throw new BusinessException("La pregunta enviada no pertenece a este cuestionario");
+            }
+        }
+
+        if (isExpired(attempt, quiz)) {
+            attempt.setStatus(AttemptStatus.EXPIRED);
+            throw new QuizTimeExpiredException();
+        }
 
         attempt.getAnswers().clear();
         BigDecimal obtained = BigDecimal.ZERO;
@@ -125,9 +142,6 @@ public class QuizAttemptServiceImpl implements QuizAttemptService {
 
         for (QuizAnswerRequest answerRequest : request.answers()) {
             QuizQuestion question = questions.get(answerRequest.questionId());
-            if (question == null) {
-                throw new BusinessException("La pregunta enviada no pertenece a este cuestionario");
-            }
 
             QuizAnswer answer = QuizAnswer.builder()
                     .attempt(attempt)
@@ -166,13 +180,14 @@ public class QuizAttemptServiceImpl implements QuizAttemptService {
         return toResponse(attempt, quiz);
     }
 
+    /** Sin entrega aun (alumno matriculado despues de publicar) no hay intentos: lista vacia, no error. */
     @Override
     @Transactional(readOnly = true)
     public List<QuizAttemptResponse> myAttempts(Long assignmentId) {
         Long studentId = SecurityUtils.currentStudentId();
-        Submission submission = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
-                .orElseThrow(() -> ResourceNotFoundException.of("Entrega del trabajo", assignmentId));
-        return attemptsOfSubmission(submission.getId());
+        return submissionRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
+                .map(submission -> attemptsOfSubmission(submission.getId()))
+                .orElse(List.of());
     }
 
     @Override
@@ -220,11 +235,14 @@ public class QuizAttemptServiceImpl implements QuizAttemptService {
         submission.setGradedAt(now);
     }
 
+    /** Se tolera un margen corto para que el envio automatico al llegar a cero no se pierda por la red. */
     private boolean isExpired(QuizAttempt attempt, Quiz quiz) {
         if (quiz.getTimeLimitMinutes() == null) {
             return false;
         }
-        return OffsetDateTime.now().isAfter(attempt.getStartedAt().plusMinutes(quiz.getTimeLimitMinutes()));
+        return OffsetDateTime.now().isAfter(attempt.getStartedAt()
+                .plusMinutes(quiz.getTimeLimitMinutes())
+                .plus(SUBMIT_GRACE));
     }
 
     private BigDecimal totalScore(Quiz quiz) {
@@ -266,5 +284,13 @@ public class QuizAttemptServiceImpl implements QuizAttemptService {
                 totalScore(quiz),
                 requiresManualReview,
                 answers);
+    }
+
+    /** Error de negocio que no revierte la transaccion: el intento debe quedar marcado como vencido. */
+    static class QuizTimeExpiredException extends BusinessException {
+
+        QuizTimeExpiredException() {
+            super("El tiempo del cuestionario expiro");
+        }
     }
 }
