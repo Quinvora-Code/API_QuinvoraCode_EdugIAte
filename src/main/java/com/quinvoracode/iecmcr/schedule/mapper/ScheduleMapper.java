@@ -45,8 +45,12 @@ public class ScheduleMapper {
     }
 
     public List<ScheduleDayResponse> toWeek(List<ScheduleSlot> slots) {
+        return week(slots.stream().map(this::toResponse).toList());
+    }
+
+    /** Agrupa por dia bloques ya convertidos (por ejemplo, los del horario en cache de un salon). */
+    public List<ScheduleDayResponse> week(List<ScheduleSlotResponse> slots) {
         Map<DayOfWeek, List<ScheduleSlotResponse>> grouped = slots.stream()
-                .map(this::toResponse)
                 .collect(Collectors.groupingBy(ScheduleSlotResponse::dayOfWeek));
 
         List<ScheduleDayResponse> days = new ArrayList<>();
