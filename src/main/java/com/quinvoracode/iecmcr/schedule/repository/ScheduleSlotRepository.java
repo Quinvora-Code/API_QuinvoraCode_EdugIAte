@@ -2,6 +2,7 @@ package com.quinvoracode.iecmcr.schedule.repository;
 
 import com.quinvoracode.iecmcr.schedule.entity.ScheduleSlot;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
@@ -74,5 +75,11 @@ public interface ScheduleSlotRepository extends JpaRepository<ScheduleSlot, Long
 
     List<ScheduleSlot> findByCourseAssignmentIdAndActiveTrueOrderByDayOfWeekAscStartTimeAsc(Long courseAssignmentId);
 
-    void deleteByCourseAssignmentId(Long courseAssignmentId);
+    /**
+     * Baja logica de los bloques de un curso. Se conservan porque las sesiones de asistencia ya tomadas
+     * los referencian; borrarlos fallaba con una violacion de llave foranea.
+     */
+    @Modifying
+    @Query("UPDATE ScheduleSlot sl SET sl.active = FALSE WHERE sl.courseAssignment.id = :courseAssignmentId AND sl.active = TRUE")
+    int deactivateByCourseAssignmentId(Long courseAssignmentId);
 }
