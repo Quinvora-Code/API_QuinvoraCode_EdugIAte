@@ -5,9 +5,10 @@ import com.quinvoracode.iecmcr.academic.enums.AcademicYearStatus;
 import com.quinvoracode.iecmcr.academic.mapper.AcademicMapper;
 import com.quinvoracode.iecmcr.academic.repository.SectionRepository;
 import com.quinvoracode.iecmcr.academic.service.AcademicYearService;
-import com.quinvoracode.iecmcr.attendance.enums.AttendanceStatus;
-import com.quinvoracode.iecmcr.attendance.repository.AttendanceRecordRepository;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
+import com.quinvoracode.iecmcr.dashboard.dto.StudentPerformanceResponse;
+import com.quinvoracode.iecmcr.dashboard.repository.DashboardStatsRepository;
+import com.quinvoracode.iecmcr.dashboard.service.support.PerformanceCalculator;
 import com.quinvoracode.iecmcr.enrollment.dto.PromotionCandidateResponse;
 import com.quinvoracode.iecmcr.enrollment.dto.PromotionPreviewResponse;
 import com.quinvoracode.iecmcr.enrollment.dto.PromotionRequest;
@@ -26,7 +27,6 @@ import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
-import com.quinvoracode.iecmcr.submission.repository.SubmissionRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,7 +36,12 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.Set;
+import com.quinvoracode.iecmcr.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 
 @Service
 @RequiredArgsConstructor
@@ -46,8 +51,8 @@ public class PromotionServiceImpl implements PromotionService {
     private final SectionRepository sectionRepository;
     private final PromotionBatchRepository promotionBatchRepository;
     private final PromotionBatchItemRepository promotionBatchItemRepository;
-    private final AttendanceRecordRepository attendanceRecordRepository;
-    private final SubmissionRepository submissionRepository;
+    private final DashboardStatsRepository statsRepository;
+    private final PerformanceCalculator calculator;
     private final UserRepository userRepository;
     private final AcademicYearService academicYearService;
     private final AcademicMapper academicMapper;
@@ -57,17 +62,25 @@ public class PromotionServiceImpl implements PromotionService {
     @Transactional(readOnly = true)
     public PromotionPreviewResponse preview(Long sourceSectionId, Long targetAcademicYearId) {
         Section source = requireSection(sourceSectionId);
-        Long sourceYearId = source.getAcademicYear().getId();
+
+        // Mismo calculo que Reportes y Dashboards: asistencia del salon y promedio normalizado a 20 del anio.
+        // Antes se usaba la media cruda de todas las notas del alumno, sin normalizar ni filtrar por anio.
+        Map<Long, StudentPerformanceResponse> performance = calculator
+                .evaluateAll(statsRepository.studentPerformance(List.of(sourceSectionId))).stream()
+                .collect(Collectors.toMap(StudentPerformanceResponse::studentId, Function.identity(), (a, b) -> a));
 
         List<PromotionCandidateResponse> candidates = enrollmentRepository
                 .findBySectionAndStatus(sourceSectionId, EnrollmentStatus.ACTIVE).stream()
-                .map(enrollment -> new PromotionCandidateResponse(
-                        enrollment.getStudent().getId(),
-                        enrollment.getStudent().getStudentCode(),
-                        enrollment.getStudent().getPerson().getListingName(),
-                        enrollment.getId(),
-                        attendanceRate(enrollment.getStudent().getId(), sourceYearId),
-                        submissionRepository.averageScoreByStudent(enrollment.getStudent().getId())))
+                .map(enrollment -> {
+                    StudentPerformanceResponse row = performance.get(enrollment.getStudent().getId());
+                    return new PromotionCandidateResponse(
+                            enrollment.getStudent().getId(),
+                            enrollment.getStudent().getStudentCode(),
+                            enrollment.getStudent().getPerson().getListingName(),
+                            enrollment.getId(),
+                            row == null ? null : row.attendanceRate(),
+                            row == null ? null : row.averageScore());
+                })
                 .toList();
 
         int nextOrdinal = source.getGrade().getOrdinal() + 1;
@@ -85,6 +98,7 @@ public class PromotionServiceImpl implements PromotionService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, allEntries = true)
     public PromotionResultResponse promote(PromotionRequest request) {
         Section source = requireSection(request.sourceSectionId());
         Section target = requireSection(request.targetSectionId());
@@ -235,21 +249,6 @@ public class PromotionServiceImpl implements PromotionService {
 
     private long countEnrolled(Long sectionId) {
         return enrollmentRepository.countBySectionIdAndStatus(sectionId, EnrollmentStatus.ACTIVE);
-    }
-
-    private Double attendanceRate(Long studentId, Long academicYearId) {
-        List<Object[]> summary = attendanceRecordRepository.summarizeByStudent(studentId, academicYearId);
-        long total = 0;
-        long attended = 0;
-        for (Object[] row : summary) {
-            AttendanceStatus status = (AttendanceStatus) row[0];
-            long count = ((Number) row[1]).longValue();
-            total += count;
-            if (status.countsAsAttended()) {
-                attended += count;
-            }
-        }
-        return total == 0 ? null : Math.round((attended * 10000.0) / total) / 100.0;
     }
 
     private Section requireSection(Long sectionId) {
