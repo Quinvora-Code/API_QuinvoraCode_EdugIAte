@@ -5,7 +5,6 @@ import com.quinvoracode.iecmcr.announcement.dto.AnnouncementRequest;
 import com.quinvoracode.iecmcr.announcement.dto.AnnouncementResponse;
 import com.quinvoracode.iecmcr.announcement.dto.AnnouncementTargetRequest;
 import com.quinvoracode.iecmcr.announcement.entity.Announcement;
-import com.quinvoracode.iecmcr.announcement.entity.AnnouncementRead;
 import com.quinvoracode.iecmcr.announcement.entity.AnnouncementTarget;
 import com.quinvoracode.iecmcr.announcement.enums.AnnouncementAudience;
 import com.quinvoracode.iecmcr.announcement.enums.AnnouncementPriority;
@@ -16,18 +15,18 @@ import com.quinvoracode.iecmcr.announcement.repository.AnnouncementReadRepositor
 import com.quinvoracode.iecmcr.announcement.repository.AnnouncementRepository;
 import com.quinvoracode.iecmcr.announcement.service.AnnouncementService;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
-import com.quinvoracode.iecmcr.enrollment.entity.Enrollment;
-import com.quinvoracode.iecmcr.enrollment.enums.EnrollmentStatus;
-import com.quinvoracode.iecmcr.enrollment.repository.EnrollmentRepository;
 import com.quinvoracode.iecmcr.identity.entity.User;
 import com.quinvoracode.iecmcr.identity.enums.RoleCode;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
+import com.quinvoracode.iecmcr.security.access.AppModules;
 import com.quinvoracode.iecmcr.security.core.AppUserDetails;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
 import com.quinvoracode.iecmcr.shared.dto.PageResponse;
 import com.quinvoracode.iecmcr.shared.exception.AccessDeniedOperationException;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
+import com.quinvoracode.iecmcr.shared.tx.Transactions;
+import com.quinvoracode.iecmcr.storage.dto.PendingUpload;
 import com.quinvoracode.iecmcr.storage.entity.FileObject;
 import com.quinvoracode.iecmcr.storage.enums.FileScope;
 import com.quinvoracode.iecmcr.storage.service.StorageService;
@@ -40,8 +39,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 
@@ -49,32 +46,27 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class AnnouncementServiceImpl implements AnnouncementService {
 
-    private static final List<Long> NO_MATCH = List.of(-1L);
-
     private final AnnouncementRepository announcementRepository;
     private final AnnouncementReadRepository announcementReadRepository;
-    private final EnrollmentRepository enrollmentRepository;
     private final CourseAssignmentRepository courseAssignmentRepository;
+    private final AnnouncementAudienceResolver audienceResolver;
     private final UserRepository userRepository;
     private final StorageService storageService;
     private final AnnouncementMapper announcementMapper;
     private final AuditService auditService;
+    private final Transactions transactions;
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<AnnouncementResponse> feed(Pageable pageable) {
         AppUserDetails user = SecurityUtils.currentUser();
-        Audience audience = resolveAudience(user);
+        AnnouncementAudienceResolver.Audience audience = audienceResolver.resolve(user);
 
         var page = announcementRepository.findVisibleFor(
                 audience.audiences(), user.getRoleId(), audience.sectionIds(), audience.gradeIds(),
                 audience.courseAssignmentIds(), user.getId(), OffsetDateTime.now(), pageable);
 
-        List<Long> ids = page.getContent().stream().map(Announcement::getId).toList();
-        Set<Long> read = ids.isEmpty()
-                ? Set.of()
-                : Set.copyOf(announcementReadRepository.findReadAnnouncementIds(user.getId(), ids));
-
+        Set<Long> read = readIdsOf(user.getId(), page.getContent());
         return PageResponse.from(page, announcement ->
                 announcementMapper.toResponse(announcement, read.contains(announcement.getId())));
     }
@@ -82,9 +74,19 @@ public class AnnouncementServiceImpl implements AnnouncementService {
     @Override
     @Transactional(readOnly = true)
     public List<AnnouncementResponse> latestForCurrentUser(int limit) {
+        AppUserDetails user = SecurityUtils.currentUser();
+        AnnouncementAudienceResolver.Audience audience = audienceResolver.resolve(user);
         Pageable pageable = PageRequest.of(0, limit,
                 Sort.by(Sort.Direction.DESC, "pinned").and(Sort.by(Sort.Direction.DESC, "publishedAt")));
-        return feed(pageable).content();
+
+        List<Announcement> latest = announcementRepository.findLatestVisibleFor(
+                audience.audiences(), user.getRoleId(), audience.sectionIds(), audience.gradeIds(),
+                audience.courseAssignmentIds(), user.getId(), OffsetDateTime.now(), pageable);
+
+        Set<Long> read = readIdsOf(user.getId(), latest);
+        return latest.stream()
+                .map(announcement -> announcementMapper.toResponse(announcement, read.contains(announcement.getId())))
+                .toList();
     }
 
     @Override
@@ -103,12 +105,19 @@ public class AnnouncementServiceImpl implements AnnouncementService {
                 announcement -> announcementMapper.toResponse(announcement, true));
     }
 
+    /**
+     * Antes cualquier usuario autenticado podia leer cualquier anuncio por su id, incluidos borradores y
+     * anuncios dirigidos a otros salones. Ahora solo lo ve quien lo administra o quien lo recibe.
+     */
     @Override
     @Transactional(readOnly = true)
     public AnnouncementResponse get(Long announcementId) {
         Announcement announcement = require(announcementId);
-        boolean read = announcementReadRepository
-                .existsByAnnouncementIdAndUserId(announcementId, SecurityUtils.currentUserId());
+        AppUserDetails user = SecurityUtils.currentUser();
+        if (!canManage(announcement, user) && !isVisibleTo(announcementId, user)) {
+            throw ResourceNotFoundException.of("Anuncio", announcementId);
+        }
+        boolean read = announcementReadRepository.existsByAnnouncementIdAndUserId(announcementId, user.getId());
         return announcementMapper.toResponse(announcement, read);
     }
 
@@ -177,17 +186,25 @@ public class AnnouncementServiceImpl implements AnnouncementService {
         return announcementMapper.toResponse(announcement, true);
     }
 
+    /** La imagen se sube sin transaccion abierta para no retener una conexion durante la transferencia. */
     @Override
-    @Transactional
     public AnnouncementResponse uploadImage(Long announcementId, MultipartFile image) {
-        Announcement announcement = requireOwned(announcementId);
-        FileObject previous = announcement.getImageFile();
-        FileObject stored = storageService.storeImage(image, FileScope.ANNOUNCEMENT);
-        announcement.setImageFile(stored);
-        if (previous != null) {
-            storageService.delete(previous.getId());
+        transactions.read(() -> requireOwned(announcementId));
+        PendingUpload upload = storageService.uploadImage(image, FileScope.ANNOUNCEMENT);
+        try {
+            return transactions.write(() -> {
+                Announcement announcement = requireOwned(announcementId);
+                FileObject previous = announcement.getImageFile();
+                announcement.setImageFile(storageService.register(upload));
+                if (previous != null) {
+                    storageService.delete(previous.getId());
+                }
+                return announcementMapper.toResponse(announcement, true);
+            });
+        } catch (RuntimeException ex) {
+            storageService.discard(upload);
+            throw ex;
         }
-        return announcementMapper.toResponse(announcement, true);
     }
 
     @Override
@@ -204,15 +221,10 @@ public class AnnouncementServiceImpl implements AnnouncementService {
     @Override
     @Transactional
     public void markAsRead(Long announcementId) {
-        Long userId = SecurityUtils.currentUserId();
-        if (announcementReadRepository.existsByAnnouncementIdAndUserId(announcementId, userId)) {
-            return;
+        if (!announcementRepository.existsById(announcementId)) {
+            throw ResourceNotFoundException.of("Anuncio", announcementId);
         }
-        announcementReadRepository.save(AnnouncementRead.builder()
-                .announcement(require(announcementId))
-                .user(userRepository.getReferenceById(userId))
-                .readAt(OffsetDateTime.now())
-                .build());
+        announcementReadRepository.markRead(announcementId, SecurityUtils.currentUserId());
     }
 
     @Override
@@ -239,12 +251,9 @@ public class AnnouncementServiceImpl implements AnnouncementService {
         List<AnnouncementTargetRequest> targets = request.targets() == null ? List.of() : request.targets();
 
         if (current.getRoleCode() == RoleCode.DOCENTE) {
-            List<Long> ownSections = courseAssignmentRepository
-                    .findByTeacherIdAndActiveTrue(current.getTeacherId()).stream()
-                    .map(assignment -> assignment.getSection().getId())
-                    .distinct()
-                    .toList();
-            List<Long> ownAssignments = courseAssignmentRepository.findIdsByTeacherId(current.getTeacherId());
+            List<Object[]> own = courseAssignmentRepository.findActiveIdsAndSectionsByTeacher(current.getTeacherId());
+            List<Long> ownSections = own.stream().map(row -> (Long) row[1]).distinct().toList();
+            List<Long> ownAssignments = own.stream().map(row -> (Long) row[0]).toList();
 
             if (targets.isEmpty()) {
                 ownSections.forEach(sectionId -> announcement.getTargets().add(AnnouncementTarget.builder()
@@ -283,43 +292,25 @@ public class AnnouncementServiceImpl implements AnnouncementService {
                 .build()));
     }
 
-    private Audience resolveAudience(AppUserDetails user) {
-        List<AnnouncementAudience> audiences = new ArrayList<>();
-        audiences.add(AnnouncementAudience.ALL);
-        Collection<Long> sectionIds = new ArrayList<>();
-        Collection<Long> gradeIds = new ArrayList<>();
-        Collection<Long> courseAssignmentIds = new ArrayList<>();
-
-        switch (user.getRoleCode()) {
-            case ESTUDIANTE -> {
-                audiences.add(AnnouncementAudience.STUDENTS);
-                enrollmentRepository.findActiveEnrollment(user.getStudentId(), EnrollmentStatus.ACTIVE)
-                        .ifPresent(enrollment -> {
-                            sectionIds.add(enrollment.getSection().getId());
-                            gradeIds.add(enrollment.getSection().getGrade().getId());
-                            courseAssignmentRepository
-                                    .findActiveBySectionId(enrollment.getSection().getId())
-                                    .forEach(assignment -> courseAssignmentIds.add(assignment.getId()));
-                        });
-            }
-            case DOCENTE -> {
-                audiences.add(AnnouncementAudience.TEACHERS);
-                if (user.getTeacherId() != null) {
-                    courseAssignmentRepository.findByTeacherIdAndActiveTrue(user.getTeacherId())
-                            .forEach(assignment -> {
-                                courseAssignmentIds.add(assignment.getId());
-                                sectionIds.add(assignment.getSection().getId());
-                            });
-                }
-            }
-            case SECRETARIA, DIRECTOR -> audiences.add(AnnouncementAudience.STAFF);
+    private Set<Long> readIdsOf(Long userId, List<Announcement> announcements) {
+        if (announcements.isEmpty()) {
+            return Set.of();
         }
+        List<Long> ids = announcements.stream().map(Announcement::getId).toList();
+        return Set.copyOf(announcementReadRepository.findReadAnnouncementIds(userId, ids));
+    }
 
-        return new Audience(
-                audiences,
-                sectionIds.isEmpty() ? NO_MATCH : sectionIds,
-                gradeIds.isEmpty() ? NO_MATCH : gradeIds,
-                courseAssignmentIds.isEmpty() ? NO_MATCH : courseAssignmentIds);
+    private boolean canManage(Announcement announcement, AppUserDetails user) {
+        return user.isDirector()
+                || announcement.getAuthor().getId().equals(user.getId())
+                || user.permissionFor(AppModules.ADMIN_ANNOUNCEMENTS).canView();
+    }
+
+    private boolean isVisibleTo(Long announcementId, AppUserDetails user) {
+        AnnouncementAudienceResolver.Audience audience = audienceResolver.resolve(user);
+        return announcementRepository.isVisibleFor(announcementId,
+                audience.audiences(), user.getRoleId(), audience.sectionIds(), audience.gradeIds(),
+                audience.courseAssignmentIds(), user.getId(), OffsetDateTime.now());
     }
 
     private Announcement require(Long announcementId) {
@@ -335,13 +326,5 @@ public class AnnouncementServiceImpl implements AnnouncementService {
             return announcement;
         }
         throw new AccessDeniedOperationException("El anuncio pertenece a otro usuario");
-    }
-
-    private record Audience(
-            Collection<AnnouncementAudience> audiences,
-            Collection<Long> sectionIds,
-            Collection<Long> gradeIds,
-            Collection<Long> courseAssignmentIds
-    ) {
     }
 }
