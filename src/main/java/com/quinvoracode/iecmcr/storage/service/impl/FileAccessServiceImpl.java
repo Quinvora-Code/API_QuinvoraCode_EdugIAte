@@ -26,11 +26,11 @@ public class FileAccessServiceImpl implements FileAccessService {
 
     @Override
     @Transactional(readOnly = true)
-    public void assertCanRead(Long fileId) {
+    public FileObject requireReadable(Long fileId) {
         FileObject file = storageService.require(fileId);
         AppUserDetails user = SecurityUtils.currentUser();
         if (user.getRoleCode().isAdministrative() || uploadedBy(file, user)) {
-            return;
+            return file;
         }
         switch (file.getScope()) {
             case PROFILE_PHOTO, ANNOUNCEMENT, GENERAL -> {
@@ -42,6 +42,7 @@ public class FileAccessServiceImpl implements FileAccessService {
                     .ifPresentOrElse(attachment -> submissionService.assertCanView(attachment.getSubmission().getId()),
                             FileAccessServiceImpl::deny);
         }
+        return file;
     }
 
     private boolean uploadedBy(FileObject file, AppUserDetails user) {
