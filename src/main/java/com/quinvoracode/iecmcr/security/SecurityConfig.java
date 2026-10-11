@@ -1,5 +1,6 @@
 package com.quinvoracode.iecmcr.security;
 
+import com.quinvoracode.iecmcr.config.AppProperties;
 import com.quinvoracode.iecmcr.security.handler.RestAccessDeniedHandler;
 import com.quinvoracode.iecmcr.security.handler.RestAuthenticationEntryPoint;
 import com.quinvoracode.iecmcr.security.jwt.JwtAuthenticationFilter;
@@ -39,8 +40,8 @@ public class SecurityConfig {
     private final CorsConfigurationSource corsConfigurationSource;
 
     @Bean
-    public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder(12);
+    public PasswordEncoder passwordEncoder(AppProperties properties) {
+        return new BCryptPasswordEncoder(properties.security().bcryptStrength());
     }
 
     @Bean
