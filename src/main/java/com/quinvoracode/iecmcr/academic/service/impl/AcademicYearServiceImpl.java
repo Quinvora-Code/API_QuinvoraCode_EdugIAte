@@ -26,6 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import com.quinvoracode.iecmcr.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 
 @Service
 @RequiredArgsConstructor
@@ -116,6 +118,7 @@ public class AcademicYearServiceImpl implements AcademicYearService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, allEntries = true)
     public AcademicYearResponse activate(Long academicYearId) {
         AcademicYear year = requireById(academicYearId);
         if (year.getStatus() == AcademicYearStatus.CLOSED) {
@@ -139,6 +142,7 @@ public class AcademicYearServiceImpl implements AcademicYearService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, allEntries = true)
     public AcademicYearResponse close(Long academicYearId) {
         AcademicYear year = requireById(academicYearId);
         year.setStatus(AcademicYearStatus.CLOSED);
