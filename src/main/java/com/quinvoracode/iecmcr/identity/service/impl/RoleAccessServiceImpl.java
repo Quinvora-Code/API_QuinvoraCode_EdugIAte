@@ -21,6 +21,7 @@ import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -77,7 +78,8 @@ public class RoleAccessServiceImpl implements RoleAccessService {
 
     @Override
     @Transactional
-    @CacheEvict(cacheNames = {CacheConfig.MODULE_PERMISSIONS, CacheConfig.USER_PRINCIPALS}, allEntries = true)
+    @CacheEvict(cacheNames = {CacheConfig.MODULE_PERMISSIONS, CacheConfig.ROLE_MENUS, CacheConfig.USER_PRINCIPALS},
+            allEntries = true)
     public RoleAccessResponse updateRoleAccess(RoleCode roleCode, UpdateRoleAccessRequest request) {
         if (!CONFIGURABLE_ROLES.contains(roleCode)) {
             throw new BusinessException("Solo se pueden configurar los accesos de docentes y secretaria");
@@ -113,6 +115,7 @@ public class RoleAccessServiceImpl implements RoleAccessService {
 
     @Override
     @Transactional(readOnly = true)
+    @Cacheable(cacheNames = CacheConfig.ROLE_MENUS, key = "#roleCode")
     public List<ModulePermissionResponse> menuFor(RoleCode roleCode) {
         return permissionRepository.findActiveByRoleCode(roleCode).stream()
                 .filter(RoleModulePermission::isCanView)
