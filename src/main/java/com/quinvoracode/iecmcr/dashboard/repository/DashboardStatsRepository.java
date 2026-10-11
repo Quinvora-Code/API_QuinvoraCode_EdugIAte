@@ -5,6 +5,7 @@ import com.quinvoracode.iecmcr.dashboard.repository.projection.AssignmentProgres
 import com.quinvoracode.iecmcr.dashboard.repository.projection.AttendanceTotalsView;
 import com.quinvoracode.iecmcr.dashboard.repository.projection.LabelValueView;
 import com.quinvoracode.iecmcr.dashboard.repository.projection.StudentPerformanceView;
+import com.quinvoracode.iecmcr.dashboard.repository.projection.StudentSubmissionTotalsView;
 import com.quinvoracode.iecmcr.dashboard.repository.projection.SubmissionTotalsView;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
@@ -15,6 +16,29 @@ import java.util.List;
 
 @org.springframework.stereotype.Repository
 public interface DashboardStatsRepository extends Repository<AttendanceRecord, Long> {
+
+    /**
+     * Contadores de trabajos del alumno en el anio indicado, en una sola consulta. Antes eran tres consultas
+     * y no filtraban por anio, asi que un alumno promovido veia mezclados los trabajos del anio anterior.
+     */
+    @Query(value = """
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN s.status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pending,
+                   COALESCE(SUM(CASE WHEN s.status IN ('SUBMITTED', 'GRADED', 'RETURNED') THEN 1 ELSE 0 END), 0) AS submitted,
+                   COALESCE(SUM(CASE WHEN s.status = 'MISSING' THEN 1 ELSE 0 END), 0) AS missing,
+                   COALESCE(SUM(CASE WHEN s.status IN ('GRADED', 'RETURNED')
+                                      AND s.score >= a.max_score * 0.55 THEN 1 ELSE 0 END), 0) AS approved,
+                   COALESCE(SUM(CASE WHEN s.status IN ('GRADED', 'RETURNED')
+                                      AND s.score < a.max_score * 0.55 THEN 1 ELSE 0 END), 0) AS failed
+            FROM submissions s
+            JOIN assignments a ON a.id = s.assignment_id
+            JOIN course_assignments ca ON ca.id = a.course_assignment_id
+            JOIN sections sec ON sec.id = ca.section_id
+            WHERE s.student_id = :studentId
+              AND sec.academic_year_id = :yearId
+              AND a.status IN ('PUBLISHED', 'CLOSED')
+            """, nativeQuery = true)
+    StudentSubmissionTotalsView studentSubmissionTotals(Long studentId, Long yearId);
 
     @Query(value = """
             SELECT to_char(date_trunc('week', s.session_date), 'YYYY-MM-DD') AS label,
@@ -273,6 +297,7 @@ public interface DashboardStatsRepository extends Repository<AttendanceRecord, L
 
     @Query(value = """
             SELECT st.id AS "studentId",
+                   sec.id AS "sectionId",
                    st.student_code AS code,
                    p.paternal_surname || COALESCE(' ' || p.maternal_surname, '') || ', ' || p.first_name AS name,
                    g.name || ' ' || sec.name AS section,
