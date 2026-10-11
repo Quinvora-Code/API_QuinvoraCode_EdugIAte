@@ -12,7 +12,6 @@ import com.quinvoracode.iecmcr.announcement.repository.AnnouncementRepository;
 import com.quinvoracode.iecmcr.announcement.service.AnnouncementService;
 import com.quinvoracode.iecmcr.assignment.dto.AssignmentResponse;
 import com.quinvoracode.iecmcr.assignment.enums.AssignmentStatus;
-import com.quinvoracode.iecmcr.assignment.mapper.AssignmentMapper;
 import com.quinvoracode.iecmcr.assignment.repository.AssignmentRepository;
 import com.quinvoracode.iecmcr.attendance.dto.AttendanceSummaryResponse;
 import com.quinvoracode.iecmcr.attendance.enums.AttendanceStatus;
@@ -31,9 +30,11 @@ import com.quinvoracode.iecmcr.dashboard.dto.StudentPerformanceResponse;
 import com.quinvoracode.iecmcr.dashboard.dto.SubmissionOverviewResponse;
 import com.quinvoracode.iecmcr.dashboard.dto.TeacherDashboardResponse;
 import com.quinvoracode.iecmcr.dashboard.repository.DashboardStatsRepository;
+import com.quinvoracode.iecmcr.dashboard.repository.projection.StudentSubmissionTotalsView;
 import com.quinvoracode.iecmcr.dashboard.repository.projection.SubmissionTotalsView;
 import com.quinvoracode.iecmcr.dashboard.service.DashboardService;
 import com.quinvoracode.iecmcr.dashboard.service.support.PerformanceCalculator;
+import com.quinvoracode.iecmcr.dashboard.service.support.SectionSnapshots;
 import com.quinvoracode.iecmcr.enrollment.entity.Enrollment;
 import com.quinvoracode.iecmcr.enrollment.enums.EnrollmentStatus;
 import com.quinvoracode.iecmcr.enrollment.repository.EnrollmentRepository;
@@ -41,16 +42,12 @@ import com.quinvoracode.iecmcr.enrollment.service.EnrollmentService;
 import com.quinvoracode.iecmcr.identity.enums.RoleCode;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.schedule.dto.ScheduleSlotResponse;
-import com.quinvoracode.iecmcr.schedule.mapper.ScheduleMapper;
-import com.quinvoracode.iecmcr.schedule.repository.ScheduleSlotRepository;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
 import com.quinvoracode.iecmcr.student.enums.StudentStatus;
 import com.quinvoracode.iecmcr.student.repository.StudentRepository;
-import com.quinvoracode.iecmcr.submission.enums.SubmissionStatus;
 import com.quinvoracode.iecmcr.submission.repository.SubmissionRepository;
 import com.quinvoracode.iecmcr.teacher.enums.TeacherStatus;
 import com.quinvoracode.iecmcr.teacher.repository.TeacherRepository;
-import com.quinvoracode.iecmcr.teacher.service.TeacherService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -59,9 +56,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
 import java.time.temporal.TemporalAdjusters;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -70,7 +67,6 @@ import java.util.Map;
 public class DashboardServiceImpl implements DashboardService {
 
     private static final int ANNOUNCEMENT_LIMIT = 5;
-    private static final int UPCOMING_DAYS = 7;
     private static final int RISK_LIMIT = 8;
     private static final int TREND_WEEKS = 8;
     private static final int TREND_DAYS = 30;
@@ -84,7 +80,6 @@ public class DashboardServiceImpl implements DashboardService {
     private final SubmissionRepository submissionRepository;
     private final AttendanceRecordRepository attendanceRecordRepository;
     private final AssignmentRepository assignmentRepository;
-    private final ScheduleSlotRepository scheduleSlotRepository;
     private final EnrollmentRepository enrollmentRepository;
     private final StudentRepository studentRepository;
     private final TeacherRepository teacherRepository;
@@ -98,11 +93,9 @@ public class DashboardServiceImpl implements DashboardService {
     private final AttendanceService attendanceService;
     private final AnnouncementService announcementService;
     private final AcademicYearService academicYearService;
-    private final TeacherService teacherService;
     private final AuditService auditService;
-    private final AssignmentMapper assignmentMapper;
-    private final ScheduleMapper scheduleMapper;
     private final PerformanceCalculator calculator;
+    private final SectionSnapshots sectionSnapshots;
 
     @Override
     @Transactional(readOnly = true)
@@ -113,34 +106,22 @@ public class DashboardServiceImpl implements DashboardService {
         Long yearId = enrollment.getAcademicYear().getId();
         LocalDate today = LocalDate.now();
 
-        Map<SubmissionStatus, Long> statuses = new EnumMap<>(SubmissionStatus.class);
-        submissionRepository.summarizeStatusesByStudent(studentId).forEach(row ->
-                statuses.put((SubmissionStatus) row[0], ((Number) row[1]).longValue()));
+        StudentSubmissionTotalsView totals = statsRepository.studentSubmissionTotals(studentId, yearId);
+        long total = asLong(totals.getTotal());
+        long pending = asLong(totals.getPending());
+        long submitted = asLong(totals.getSubmitted());
+        long missing = asLong(totals.getMissing());
 
-        long total = statuses.values().stream().mapToLong(Long::longValue).sum();
-        long pending = statuses.getOrDefault(SubmissionStatus.PENDING, 0L);
-        long submitted = statuses.getOrDefault(SubmissionStatus.SUBMITTED, 0L)
-                + statuses.getOrDefault(SubmissionStatus.GRADED, 0L)
-                + statuses.getOrDefault(SubmissionStatus.RETURNED, 0L);
-        long missing = statuses.getOrDefault(SubmissionStatus.MISSING, 0L);
-
-        List<StudentPerformanceResponse> classmates = calculator.evaluateAll(
-                statsRepository.studentPerformance(List.of(section.getId())));
+        List<StudentPerformanceResponse> classmates = sectionSnapshots.performance(List.of(section.getId()));
         StudentPerformanceResponse own = classmates.stream()
                 .filter(row -> row.studentId().equals(studentId))
                 .findFirst()
                 .orElse(null);
 
-        List<ScheduleSlotResponse> todayClasses = scheduleSlotRepository.findBySection(section.getId()).stream()
-                .filter(slot -> slot.getDayOfWeek() == today.getDayOfWeek())
-                .map(scheduleMapper::toResponse)
+        List<ScheduleSlotResponse> todayClasses = sectionSnapshots.scheduleOf(section.getId()).stream()
+                .filter(slot -> slot.dayOfWeek() == today.getDayOfWeek())
                 .toList();
-
-        OffsetDateTime now = OffsetDateTime.now();
-        List<AssignmentResponse> upcoming = assignmentRepository
-                .findUpcomingForSection(section.getId(), now, now.plusDays(UPCOMING_DAYS)).stream()
-                .map(assignment -> assignmentMapper.toResponse(assignment, List.of(), false, null))
-                .toList();
+        List<AssignmentResponse> upcoming = sectionSnapshots.upcomingOf(section.getId());
 
         return new StudentDashboardResponse(
                 enrollment.getStudent().getPerson().getFullName(),
@@ -152,8 +133,8 @@ public class DashboardServiceImpl implements DashboardService {
                 missing,
                 calculator.rate(submitted, total),
                 attendanceSummary(studentId, yearId),
-                submissionRepository.countApprovedByStudent(studentId),
-                submissionRepository.countFailedByStudent(studentId),
+                asLong(totals.getApproved()),
+                asLong(totals.getFailed()),
                 own == null ? null : own.averageScore(),
                 calculator.average(classmates, StudentPerformanceResponse::averageScore),
                 calculator.points(statsRepository.studentWeeklyAttendance(studentId, today.minusWeeks(TREND_WEEKS))),
@@ -174,13 +155,9 @@ public class DashboardServiceImpl implements DashboardService {
 
         List<CourseAssignment> assignments = courseAssignmentRepository.findActiveByTeacherAndYear(teacherId, year.getId());
         List<Long> sectionIds = assignments.stream().map(item -> item.getSection().getId()).distinct().toList();
-        long students = sectionIds.stream()
-                .mapToLong(sectionId -> enrollmentRepository.countBySectionIdAndStatus(sectionId, EnrollmentStatus.ACTIVE))
-                .sum();
+        long students = activeStudentsBySection(sectionIds).values().stream().mapToLong(Long::longValue).sum();
 
-        List<StudentPerformanceResponse> performance = sectionIds.isEmpty()
-                ? List.of()
-                : calculator.evaluateAll(statsRepository.studentPerformance(sectionIds));
+        List<StudentPerformanceResponse> performance = sectionSnapshots.performance(sectionIds);
 
         List<AssignmentProgressResponse> progress = statsRepository.teacherAssignmentProgress(teacherId, year.getId())
                 .stream()
@@ -193,7 +170,7 @@ public class DashboardServiceImpl implements DashboardService {
                 .toList();
 
         return new TeacherDashboardResponse(
-                teacherService.require(teacherId).getPerson().getFullName(),
+                SecurityUtils.currentUser().getFullName(),
                 year.getYear(),
                 assignments.size(),
                 sectionIds.size(),
@@ -224,10 +201,11 @@ public class DashboardServiceImpl implements DashboardService {
 
         List<Section> sections = sectionRepository.findByAcademicYear(yearId, true);
         List<Long> sectionIds = sections.stream().map(Section::getId).toList();
+        Map<Long, Long> enrolledBySection = activeStudentsBySection(sectionIds);
 
         List<SectionOccupancyResponse> occupancy = sections.stream()
                 .map(section -> {
-                    long enrolled = enrollmentRepository.countBySectionIdAndStatus(section.getId(), EnrollmentStatus.ACTIVE);
+                    long enrolled = enrolledBySection.getOrDefault(section.getId(), 0L);
                     return new SectionOccupancyResponse(
                             section.getId(),
                             section.getDisplayName(),
@@ -238,9 +216,7 @@ public class DashboardServiceImpl implements DashboardService {
                 })
                 .toList();
 
-        List<StudentPerformanceResponse> performance = sectionIds.isEmpty()
-                ? List.of()
-                : calculator.evaluateAll(statsRepository.studentPerformance(sectionIds));
+        List<StudentPerformanceResponse> performance = sectionSnapshots.performance(sectionIds);
 
         List<ChartPoint> gender = statsRepository.genderDistribution(yearId).stream()
                 .map(view -> new ChartPoint(
@@ -313,6 +289,21 @@ public class DashboardServiceImpl implements DashboardService {
         }
         return auditService.search(null, null, null, null,
                 PageRequest.of(0, 6, Sort.by(Sort.Direction.DESC, "createdAt"))).content();
+    }
+
+    /** Alumnos activos por salon en una sola consulta (antes era una consulta por salon). */
+    private Map<Long, Long> activeStudentsBySection(List<Long> sectionIds) {
+        if (sectionIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> counts = new HashMap<>();
+        enrollmentRepository.countActiveBySections(sectionIds)
+                .forEach(row -> counts.put((Long) row[0], ((Number) row[1]).longValue()));
+        return counts;
+    }
+
+    private static long asLong(Number value) {
+        return value == null ? 0 : value.longValue();
     }
 
     private Double roundOrNull(Double value) {
