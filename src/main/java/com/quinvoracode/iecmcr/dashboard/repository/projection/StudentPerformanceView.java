@@ -4,6 +4,8 @@ public interface StudentPerformanceView {
 
     Long getStudentId();
 
+    Long getSectionId();
+
     String getCode();
 
     String getName();
