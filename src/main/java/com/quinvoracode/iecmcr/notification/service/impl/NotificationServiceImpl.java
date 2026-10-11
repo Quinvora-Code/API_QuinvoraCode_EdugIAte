@@ -2,6 +2,7 @@ package com.quinvoracode.iecmcr.notification.service.impl;
 
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.notification.dto.NotificationResponse;
+import com.quinvoracode.iecmcr.notification.dto.NotificationSummaryResponse;
 import com.quinvoracode.iecmcr.notification.entity.Notification;
 import com.quinvoracode.iecmcr.notification.enums.NotificationType;
 import com.quinvoracode.iecmcr.notification.mapper.NotificationMapper;
@@ -32,6 +33,14 @@ public class NotificationServiceImpl implements NotificationService {
     public void push(Long userId, NotificationType type, String title, String message,
                      String referenceType, Long referenceId) {
         notificationRepository.save(build(userId, type, title, message, referenceType, referenceId));
+    }
+
+    @Override
+    @Transactional
+    public void pushToSectionStudents(Long sectionId, NotificationType type, String title, String message,
+                                      String referenceType, Long referenceId) {
+        notificationRepository.pushToActiveStudentsOfSection(sectionId, type.name(),
+                truncate(title, 160), truncate(message, 500), referenceType, referenceId);
     }
 
     @Override
@@ -71,6 +80,12 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public NotificationSummaryResponse summary(Long userId) {
+        return new NotificationSummaryResponse(unreadCount(userId), latest(userId));
+    }
+
+    @Override
     @Transactional
     public void markAsRead(Long userId, Long notificationId) {
         Notification notification = notificationRepository.findById(notificationId)
@@ -100,5 +115,9 @@ public class NotificationServiceImpl implements NotificationService {
                 .referenceId(referenceId)
                 .createdAt(OffsetDateTime.now())
                 .build();
+    }
+
+    private static String truncate(String value, int maxLength) {
+        return value == null || value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 }
