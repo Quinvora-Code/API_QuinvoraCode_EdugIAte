@@ -38,6 +38,13 @@ public interface CourseAssignmentRepository extends JpaRepository<CourseAssignme
             """)
     List<Long> findIdsByTeacherId(Long teacherId);
 
+    @Query("SELECT ca.id FROM CourseAssignment ca WHERE ca.section.id = :sectionId AND ca.active = TRUE")
+    List<Long> findActiveIdsBySectionId(Long sectionId);
+
+    /** Cursos activos del docente con su salon: [courseAssignmentId, sectionId]. */
+    @Query("SELECT ca.id, ca.section.id FROM CourseAssignment ca WHERE ca.teacher.id = :teacherId AND ca.active = TRUE")
+    List<Object[]> findActiveIdsAndSectionsByTeacher(Long teacherId);
+
     @Query("""
             SELECT ca FROM CourseAssignment ca
             JOIN FETCH ca.course
