@@ -4,7 +4,9 @@ import com.quinvoracode.iecmcr.attendance.entity.AttendanceSession;
 import com.quinvoracode.iecmcr.attendance.enums.AttendanceSessionStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
@@ -15,6 +17,11 @@ import java.util.Optional;
 
 @Repository
 public interface AttendanceSessionRepository extends JpaRepository<AttendanceSession, Long> {
+
+    /** Bloqueo de la sesion mientras se guarda: serializa dos guardados simultaneos del mismo docente. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM AttendanceSession s WHERE s.id = :id")
+    Optional<AttendanceSession> lockById(Long id);
 
     Optional<AttendanceSession> findByCourseAssignmentIdAndSessionDateAndStartTime(
             Long courseAssignmentId, LocalDate sessionDate, LocalTime startTime);
