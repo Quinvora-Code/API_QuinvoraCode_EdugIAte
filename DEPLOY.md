@@ -28,7 +28,7 @@ El puerto lo entrega Render en la variable `PORT` y la aplicacion ya la respeta.
 | `DB_URL` | `jdbc:postgresql://<host-neon>/<base>?sslmode=require` | Formato JDBC, **sin** usuario ni contrasenia y **sin** `channel_binding` (el driver JDBC no lo entiende) |
 | `DB_USER` | usuario de Neon | |
 | `DB_PASSWORD` | contrasenia de Neon | Marcar como secreta |
-| `DB_POOL_MAX` | `5` | Neon free limita conexiones; con el pooler 5 es suficiente |
+| `DB_POOL_MAX` | `5` | Neon free limita conexiones; con el pooler 5 es suficiente (ver "Concurrencia") |
 | `DB_POOL_MIN` | `1` | |
 | `JWT_SECRET` | 64 caracteres hexadecimales aleatorios | `openssl rand -hex 32`. Si cambia, todas las sesiones activas se invalidan |
 | `DEFAULT_PASSWORD` | contrasenia inicial de las cuentas nuevas | La usa el usuario `director` del primer arranque y cada cuenta que cree secretaria |
@@ -45,7 +45,8 @@ no sirve tal cual: hay que separarla en `DB_URL`, `DB_USER` y `DB_PASSWORD` como
 
 ## 3. Primer inicio de sesion
 
-1. Al terminar el despliegue, Flyway aplica `V1`, `V2` y `V3` sobre la base vacia.
+1. Al terminar el despliegue, Flyway aplica las migraciones pendientes (`V1` a `V5`). `V5` solo agrega
+   indices; en una base existente tarda unos segundos.
 2. Entrar al portal con el usuario `director` y la contrasenia de `DEFAULT_PASSWORD`.
 3. El sistema obliga a cambiarla en ese primer ingreso.
 4. Desde Direccion > Usuarios y Credenciales se crean o reinician las demas cuentas.
@@ -67,6 +68,25 @@ timeout de conexion del pool es de 20 segundos, suficiente para ese despertar.
 
 **Swagger queda apagado en produccion** (`springdoc.*.enabled=false` en `application-prod.properties`).
 Para revisarlo en el servidor, poner esas propiedades en `true` temporalmente.
+
+**Concurrencia.** Las transacciones son cortas y nada retiene una conexion mientras espera algo lento:
+BCrypt del login, la subida de archivos a R2 y la llamada al modelo de IA corren fuera de la transaccion, y la
+bitacora se escribe en lotes desde una cola en memoria. En una prueba local con `DB_POOL_MAX=5`, 150 sesiones
+simultaneas (login + dashboard + trabajos + anuncios + horario, 3 300 peticiones) se atendieron sin errores.
+Si se usa el endpoint `-pooler` de Neon y un plan con mas recursos, se puede subir a `10`.
+
+Variables opcionales de ajuste (todas tienen un valor por defecto razonable):
+
+| Variable | Default | Uso |
+|---|---|---|
+| `BCRYPT_STRENGTH` | `10` | Costo de BCrypt. Los hashes con otro costo se regeneran solos en el siguiente login |
+| `AI_MAX_CONCURRENT` | `20` | Conversaciones simultaneas con el modelo; las demas reciben "intenta en unos segundos" |
+| `AI_MAX_PER_MINUTE` | `8` | Mensajes por minuto que puede enviar cada usuario al asistente |
+
+**Caches en memoria.** Permisos por rol, salones/cursos de cada usuario para anuncios, horario y
+rendimiento de cada salon se guardan unos segundos o minutos en memoria (ver `CacheConfig`). Funcionan con
+una sola instancia del API; si algun dia se levantan varias, los datos cacheados pueden tardar hasta esos
+tiempos en verse iguales en todas.
 
 ## 5. Despliegue con blueprint (alternativa)
 
