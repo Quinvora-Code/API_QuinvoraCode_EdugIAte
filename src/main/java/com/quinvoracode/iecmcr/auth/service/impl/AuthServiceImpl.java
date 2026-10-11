@@ -20,6 +20,7 @@ import com.quinvoracode.iecmcr.shared.exception.ApiException;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ErrorCode;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
+import com.quinvoracode.iecmcr.shared.tx.Transactions;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,9 +32,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -42,6 +46,8 @@ public class AuthServiceImpl implements AuthService {
 
     private static final String TOKEN_TYPE = "Bearer";
     private static final int REFRESH_TOKEN_BYTES = 48;
+    private static final Duration ROTATION_GRACE = Duration.ofSeconds(60);
+    private static final Pattern BCRYPT_COST = Pattern.compile("^\\$2[abxy]?\\$(\\d{2})\\$");
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
@@ -51,47 +57,79 @@ public class AuthServiceImpl implements AuthService {
     private final RoleAccessService roleAccessService;
     private final AuditService auditService;
     private final AppProperties appProperties;
+    private final Transactions transactions;
     private final SecureRandom secureRandom = new SecureRandom();
 
+    /**
+     * El login se arma en tramos: lectura corta, verificacion de BCrypt sin transaccion (es la parte mas
+     * costosa y antes retenia una conexion del pool) y escritura corta. Cada intento fallido se confirma en
+     * su propia transaccion; antes el rollback de la excepcion lo deshacia y el bloqueo nunca se aplicaba.
+     */
     @Override
-    @Transactional
     public TokenResponse login(LoginRequest request, HttpServletRequest httpRequest) {
-        User user = userRepository.findByUsernameOrEmail(request.username().trim())
-                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS, "Usuario o contrasenia incorrectos"));
-
-        assertAccountUsable(user);
-
-        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-            registerFailedAttempt(user);
+        String identifier = request.username().trim();
+        LoginCandidate candidate = transactions.read(() -> userRepository.findByUsernameOrEmail(identifier)
+                .map(LoginCandidate::of)
+                .orElse(null));
+        if (candidate == null) {
             throw new ApiException(ErrorCode.INVALID_CREDENTIALS, "Usuario o contrasenia incorrectos");
         }
+        assertAccountUsable(candidate.status(), candidate.locked());
 
-        user.setFailedAttempts(0);
-        user.setLockedUntil(null);
-        user.setLastLoginAt(OffsetDateTime.now());
-        userPrincipalService.evict(user.getId());
+        if (!passwordEncoder.matches(request.password(), candidate.passwordHash())) {
+            transactions.write(() -> registerFailedAttempt(candidate.id(), candidate.username()));
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS, "Usuario o contrasenia incorrectos");
+        }
+        String upgradedHash = needsRehash(candidate.passwordHash()) ? passwordEncoder.encode(request.password()) : null;
 
-        AppUserDetails principal = userPrincipalService.toPrincipal(user);
-        auditService.recordFor(user.getId(), user.getUsername(), "LOGIN", "User", user.getId(), "Inicio de sesion");
-        return buildTokenResponse(principal, user, httpRequest);
+        return transactions.write(() -> {
+            if (userRepository.recordSuccessfulLogin(candidate.id(), OffsetDateTime.now()) == 0) {
+                User current = userRepository.findDetailedById(candidate.id())
+                        .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS, "Usuario o contrasenia incorrectos"));
+                assertAccountUsable(current.getStatus(), current.isCurrentlyLocked());
+                throw new ApiException(ErrorCode.INVALID_CREDENTIALS, "Usuario o contrasenia incorrectos");
+            }
+            if (upgradedHash != null) {
+                userRepository.replacePasswordHash(candidate.id(), candidate.passwordHash(), upgradedHash);
+            }
+            userPrincipalService.evict(candidate.id());
+
+            User user = userRepository.findDetailedById(candidate.id())
+                    .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS, "Usuario o contrasenia incorrectos"));
+            AppUserDetails principal = userPrincipalService.toPrincipal(user);
+            auditService.recordFor(user.getId(), user.getUsername(), "LOGIN", "User", user.getId(), "Inicio de sesion");
+            return buildTokenResponse(principal, user, httpRequest);
+        });
     }
 
+    /**
+     * Rota el token de refresco. Si llega un token ya rotado hace instantes (dos pestanias renovando a la vez)
+     * solo se rechaza; si llega uno rotado hace tiempo se considera robado y se cierran todas las sesiones.
+     * Ese cierre se confirma aunque la peticion termine con error (noRollbackFor).
+     */
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = ApiException.class)
     public TokenResponse refresh(String refreshToken, HttpServletRequest httpRequest) {
         RefreshToken stored = refreshTokenRepository.findByTokenHash(hash(refreshToken))
                 .orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID, "El token de refresco no es valido"));
 
-        if (!stored.isUsable()) {
-            refreshTokenRepository.revokeAllForUser(stored.getUser().getId(), OffsetDateTime.now());
+        OffsetDateTime now = OffsetDateTime.now();
+        if (stored.getRevokedAt() != null) {
+            if (stored.getRevokedAt().isAfter(now.minus(ROTATION_GRACE))) {
+                throw new ApiException(ErrorCode.TOKEN_INVALID, "La sesion ya se renovo en otra ventana");
+            }
+            refreshTokenRepository.revokeAllForUser(stored.getUser().getId(), now);
+            throw new ApiException(ErrorCode.TOKEN_EXPIRED, "La sesion expiro, vuelva a iniciar sesion");
+        }
+        if (!stored.getExpiresAt().isAfter(now)) {
             throw new ApiException(ErrorCode.TOKEN_EXPIRED, "La sesion expiro, vuelva a iniciar sesion");
         }
 
         User user = userRepository.findDetailedById(stored.getUser().getId())
                 .orElseThrow(() -> ResourceNotFoundException.of("Usuario", stored.getUser().getId()));
-        assertAccountUsable(user);
+        assertAccountUsable(user.getStatus(), user.isCurrentlyLocked());
 
-        stored.setRevokedAt(OffsetDateTime.now());
+        stored.setRevokedAt(now);
         AppUserDetails principal = userPrincipalService.loadById(user.getId());
         return buildTokenResponse(principal, user, httpRequest);
     }
@@ -120,53 +158,69 @@ public class AuthServiceImpl implements AuthService {
     public AuthenticatedUserResponse currentUser(Long userId) {
         User user = userRepository.findDetailedById(userId)
                 .orElseThrow(() -> ResourceNotFoundException.of("Usuario", userId));
-        return toAuthenticatedUser(userPrincipalService.toPrincipal(user), user);
+        return toAuthenticatedUser(userPrincipalService.loadById(userId), user);
     }
 
     @Override
-    @Transactional
     public void changePassword(Long userId, ChangePasswordRequest request) {
         if (!request.newPassword().equals(request.confirmPassword())) {
             throw new BusinessException("La confirmacion no coincide con la nueva contrasenia");
         }
-        User user = userRepository.findDetailedById(userId)
-                .orElseThrow(() -> ResourceNotFoundException.of("Usuario", userId));
-        if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+        String currentHash = transactions.read(() -> userRepository.findDetailedById(userId)
+                .map(User::getPasswordHash)
+                .orElseThrow(() -> ResourceNotFoundException.of("Usuario", userId)));
+        // Las tres operaciones de BCrypt corren sin transaccion abierta
+        if (!passwordEncoder.matches(request.currentPassword(), currentHash)) {
             throw new ApiException(ErrorCode.INVALID_CREDENTIALS, "La contrasenia actual es incorrecta");
         }
-        if (passwordEncoder.matches(request.newPassword(), user.getPasswordHash())) {
+        if (passwordEncoder.matches(request.newPassword(), currentHash)) {
             throw new BusinessException("La nueva contrasenia debe ser distinta de la actual");
         }
+        String newHash = passwordEncoder.encode(request.newPassword());
 
-        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
-        user.setMustChangePassword(false);
-        user.setPasswordChangedAt(OffsetDateTime.now());
-        refreshTokenRepository.revokeAllForUser(userId, OffsetDateTime.now());
-        userPrincipalService.evict(userId);
-        auditService.record("PASSWORD_CHANGED", "User", userId, "El usuario cambio su contrasenia");
+        transactions.write(() -> {
+            User user = userRepository.findDetailedById(userId)
+                    .orElseThrow(() -> ResourceNotFoundException.of("Usuario", userId));
+            if (!user.getPasswordHash().equals(currentHash)) {
+                throw new BusinessException("La contrasenia cambio mientras se procesaba la solicitud, intente de nuevo");
+            }
+            user.setPasswordHash(newHash);
+            user.setMustChangePassword(false);
+            user.setPasswordChangedAt(OffsetDateTime.now());
+            refreshTokenRepository.revokeAllForUser(userId, OffsetDateTime.now());
+            userPrincipalService.evict(userId);
+            auditService.record("PASSWORD_CHANGED", "User", userId, "El usuario cambio su contrasenia");
+        });
     }
 
-    private void assertAccountUsable(User user) {
-        if (user.getStatus() == UserStatus.INACTIVE) {
+    private void assertAccountUsable(UserStatus status, boolean locked) {
+        if (status == UserStatus.INACTIVE) {
             throw new ApiException(ErrorCode.ACCOUNT_DISABLED, "El usuario se encuentra inactivo");
         }
-        if (user.isCurrentlyLocked()) {
+        if (locked) {
             throw new ApiException(ErrorCode.ACCOUNT_LOCKED,
                     "El usuario se encuentra bloqueado, contacte al administrador");
         }
     }
 
-    private void registerFailedAttempt(User user) {
-        int attempts = user.getFailedAttempts() == null ? 1 : user.getFailedAttempts() + 1;
-        user.setFailedAttempts(attempts);
-        int maxAttempts = appProperties.security().maxFailedAttempts();
-        if (attempts >= maxAttempts) {
-            user.setLockedUntil(OffsetDateTime.now().plusMinutes(appProperties.security().lockDurationMinutes()));
-            user.setFailedAttempts(0);
-            auditService.recordFor(user.getId(), user.getUsername(), "USER_LOCKED", "User", user.getId(),
+    /** Incremento atomico: dos intentos fallidos simultaneos no se pisan. */
+    private void registerFailedAttempt(Long userId, String username) {
+        userRepository.incrementFailedAttempts(userId);
+        int attempts = userRepository.findFailedAttempts(userId).orElse(0);
+        if (attempts >= appProperties.security().maxFailedAttempts()) {
+            userRepository.lockUntil(userId,
+                    OffsetDateTime.now().plusMinutes(appProperties.security().lockDurationMinutes()));
+            auditService.recordFor(userId, username, "USER_LOCKED", "User", userId,
                     "Bloqueo automatico por intentos fallidos");
         }
-        userPrincipalService.evict(user.getId());
+        userPrincipalService.evict(userId);
+    }
+
+    /** Los hashes creados con otro costo de BCrypt se regeneran con el costo configurado. */
+    private boolean needsRehash(String encodedPassword) {
+        Matcher matcher = BCRYPT_COST.matcher(encodedPassword == null ? "" : encodedPassword);
+        return matcher.find()
+                && Integer.parseInt(matcher.group(1)) != appProperties.security().bcryptStrength();
     }
 
     private TokenResponse buildTokenResponse(AppUserDetails principal, User user, HttpServletRequest httpRequest) {
@@ -229,5 +283,14 @@ public class AuthServiceImpl implements AuthService {
             return null;
         }
         return value.length() <= maxLength ? value : value.substring(0, maxLength);
+    }
+
+    /** Lo minimo para validar credenciales sin mantener la entidad ni la transaccion abiertas. */
+    private record LoginCandidate(Long id, String username, String passwordHash, UserStatus status, boolean locked) {
+
+        static LoginCandidate of(User user) {
+            return new LoginCandidate(user.getId(), user.getUsername(), user.getPasswordHash(),
+                    user.getStatus(), user.isCurrentlyLocked());
+        }
     }
 }
