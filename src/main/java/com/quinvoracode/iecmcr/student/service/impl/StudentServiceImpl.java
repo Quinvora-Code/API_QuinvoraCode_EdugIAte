@@ -2,18 +2,21 @@ package com.quinvoracode.iecmcr.student.service.impl;
 
 import com.quinvoracode.iecmcr.academic.service.AcademicYearService;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
+import com.quinvoracode.iecmcr.auth.repository.RefreshTokenRepository;
 import com.quinvoracode.iecmcr.config.AppProperties;
 import com.quinvoracode.iecmcr.enrollment.entity.Enrollment;
 import com.quinvoracode.iecmcr.enrollment.enums.EnrollmentStatus;
 import com.quinvoracode.iecmcr.enrollment.repository.EnrollmentRepository;
 import com.quinvoracode.iecmcr.enrollment.service.EnrollmentService;
 import com.quinvoracode.iecmcr.identity.entity.Person;
+import com.quinvoracode.iecmcr.identity.entity.User;
 import com.quinvoracode.iecmcr.identity.enums.RoleCode;
 import com.quinvoracode.iecmcr.identity.mapper.PersonMapper;
 import com.quinvoracode.iecmcr.identity.repository.PersonRepository;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.identity.service.UserService;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
+import com.quinvoracode.iecmcr.security.core.UserPrincipalService;
 import com.quinvoracode.iecmcr.shared.dto.PageResponse;
 import com.quinvoracode.iecmcr.shared.exception.ConflictException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
@@ -26,12 +29,18 @@ import com.quinvoracode.iecmcr.student.repository.StudentRepository;
 import com.quinvoracode.iecmcr.student.service.StudentService;
 import com.quinvoracode.iecmcr.student.specification.StudentSpecifications;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -50,6 +59,8 @@ public class StudentServiceImpl implements StudentService {
     private final StudentMapper studentMapper;
     private final AuditService auditService;
     private final AppProperties appProperties;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final UserPrincipalService userPrincipalService;
 
     @Override
     @Transactional(readOnly = true)
@@ -61,7 +72,20 @@ public class StudentServiceImpl implements StudentService {
                 StudentSpecifications.withStatus(status),
                 StudentSpecifications.enrolledInSection(sectionId),
                 StudentSpecifications.enrolledInGrade(gradeId, academicYearId));
-        return PageResponse.from(studentRepository.findAll(specification, pageable), this::toResponse);
+        Page<Student> page = studentRepository.findAll(specification, pageable);
+        List<Student> students = page.getContent();
+        if (students.isEmpty()) {
+            return PageResponse.from(page, this::toResponse);
+        }
+        // Matriculas y usuarios de toda la pagina en dos consultas (antes eran dos por alumno)
+        Map<Long, Enrollment> enrollments = enrollmentRepository
+                .findActiveEnrollments(students.stream().map(Student::getId).toList()).stream()
+                .collect(Collectors.toMap(enrollment -> enrollment.getStudent().getId(), Function.identity(), (a, b) -> a));
+        Map<Long, User> users = userRepository
+                .findByPersonIdIn(students.stream().map(student -> student.getPerson().getId()).toList()).stream()
+                .collect(Collectors.toMap(user -> user.getPerson().getId(), Function.identity(), (a, b) -> a));
+        return PageResponse.from(page, student -> studentMapper.toResponse(student,
+                enrollments.get(student.getId()), users.get(student.getPerson().getId())));
     }
 
     @Override
@@ -151,6 +175,11 @@ public class StudentServiceImpl implements StudentService {
             user.setStatus(status == StudentStatus.ACTIVE
                     ? com.quinvoracode.iecmcr.identity.enums.UserStatus.ACTIVE
                     : com.quinvoracode.iecmcr.identity.enums.UserStatus.INACTIVE);
+            // Sin esto el alumno retirado seguia usando el portal hasta que vencieran la cache y sus tokens
+            if (status != StudentStatus.ACTIVE) {
+                refreshTokenRepository.revokeAllForUser(user.getId(), OffsetDateTime.now());
+            }
+            userPrincipalService.evict(user.getId());
         });
         auditService.record("STUDENT_STATUS_CHANGED", "Student", studentId, "Nuevo estado: " + status);
         return toResponse(student);
