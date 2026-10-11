@@ -21,4 +21,9 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
     @Modifying
     @Query("DELETE FROM RefreshToken t WHERE t.expiresAt < :moment")
     int deleteExpired(OffsetDateTime moment);
+
+    /** Tokens que ya no sirven: vencidos o revocados hace tiempo (los recientes se conservan para detectar reuso). */
+    @Modifying
+    @Query("DELETE FROM RefreshToken t WHERE t.expiresAt < :moment OR t.revokedAt < :revokedBefore")
+    int deleteUnusable(OffsetDateTime moment, OffsetDateTime revokedBefore);
 }
