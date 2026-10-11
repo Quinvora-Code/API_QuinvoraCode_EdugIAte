@@ -6,6 +6,7 @@ import com.quinvoracode.iecmcr.academic.service.AcademicYearService;
 import com.quinvoracode.iecmcr.academic.service.CourseAssignmentService;
 import com.quinvoracode.iecmcr.academic.service.SectionService;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
+import com.quinvoracode.iecmcr.dashboard.service.support.SectionSnapshots;
 import com.quinvoracode.iecmcr.enrollment.entity.Enrollment;
 import com.quinvoracode.iecmcr.enrollment.service.EnrollmentService;
 import com.quinvoracode.iecmcr.schedule.dto.ScheduleSlotRequest;
@@ -27,6 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.DayOfWeek;
 import java.time.LocalTime;
 import java.util.List;
+import com.quinvoracode.iecmcr.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 
 @Service
 @RequiredArgsConstructor
@@ -43,6 +46,7 @@ public class ScheduleServiceImpl implements ScheduleService {
     private final AcademicYearService academicYearService;
     private final ScheduleMapper scheduleMapper;
     private final AuditService auditService;
+    private final SectionSnapshots sectionSnapshots;
 
     @Override
     @Transactional(readOnly = true)
@@ -83,7 +87,14 @@ public class ScheduleServiceImpl implements ScheduleService {
     @Transactional(readOnly = true)
     public WeeklyScheduleResponse forCurrentStudent() {
         Enrollment enrollment = enrollmentService.requireActiveEnrollmentForCurrentStudent();
-        return bySection(enrollment.getSection().getId());
+        Section section = enrollment.getSection();
+        return new WeeklyScheduleResponse(
+                section.getId(),
+                section.getDisplayName(),
+                null,
+                null,
+                enrollment.getAcademicYear().getYear(),
+                scheduleMapper.week(sectionSnapshots.scheduleOf(section.getId())));
     }
 
     @Override
@@ -101,6 +112,7 @@ public class ScheduleServiceImpl implements ScheduleService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_SCHEDULE, allEntries = true)
     public ScheduleSlotResponse create(ScheduleSlotRequest request) {
         CourseAssignment assignment = courseAssignmentService.require(request.courseAssignmentId());
         validate(assignment, request, null);
@@ -124,6 +136,7 @@ public class ScheduleServiceImpl implements ScheduleService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_SCHEDULE, allEntries = true)
     public ScheduleSlotResponse update(Long slotId, ScheduleSlotRequest request) {
         ScheduleSlot slot = require(slotId);
         CourseAssignment assignment = courseAssignmentService.require(request.courseAssignmentId());
@@ -142,6 +155,7 @@ public class ScheduleServiceImpl implements ScheduleService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_SCHEDULE, allEntries = true)
     public void delete(Long slotId) {
         ScheduleSlot slot = require(slotId);
         slot.setActive(false);
