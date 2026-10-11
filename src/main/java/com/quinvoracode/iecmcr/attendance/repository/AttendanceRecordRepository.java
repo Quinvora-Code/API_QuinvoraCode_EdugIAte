@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,6 +21,18 @@ public interface AttendanceRecordRepository extends JpaRepository<AttendanceReco
             ORDER BY s.person.paternalSurname ASC, s.person.maternalSurname ASC, s.person.firstName ASC
             """)
     List<AttendanceRecord> findBySessionId(Long sessionId);
+
+    /** Registros de varias sesiones en una sola consulta (historial paginado). */
+    @Query("""
+            SELECT r FROM AttendanceRecord r
+            JOIN FETCH r.student s JOIN FETCH s.person
+            WHERE r.attendanceSession.id IN :sessionIds
+            ORDER BY s.person.paternalSurname ASC, s.person.maternalSurname ASC, s.person.firstName ASC
+            """)
+    List<AttendanceRecord> findBySessionIdIn(Collection<Long> sessionIds);
+
+    @Query("SELECT r.student.id FROM AttendanceRecord r WHERE r.attendanceSession.id = :sessionId")
+    List<Long> findStudentIdsBySessionId(Long sessionId);
 
     Optional<AttendanceRecord> findByAttendanceSessionIdAndStudentId(Long sessionId, Long studentId);
 
