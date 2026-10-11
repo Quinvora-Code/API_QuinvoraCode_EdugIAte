@@ -38,6 +38,7 @@ import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
 import com.quinvoracode.iecmcr.student.entity.Student;
 import com.quinvoracode.iecmcr.teacher.repository.TeacherRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,10 +49,13 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -167,6 +171,8 @@ public class AttendanceServiceImpl implements AttendanceService {
     @Transactional
     public AttendanceSessionResponse saveAttendance(Long sessionId, SaveAttendanceRequest request) {
         Long teacherId = SecurityUtils.currentTeacherId();
+        attendanceSessionRepository.lockById(sessionId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Sesion de asistencia", sessionId));
         AttendanceSession session = requireSession(sessionId);
         if (!session.getCourseAssignment().getTeacher().getId().equals(teacherId)) {
             throw new AccessDeniedOperationException("La sesion de asistencia no pertenece al docente autenticado");
@@ -305,8 +311,7 @@ public class AttendanceServiceImpl implements AttendanceService {
     private void synchronizeRoster(AttendanceSession session) {
         List<Enrollment> enrollments = enrollmentRepository.findBySectionAndStatus(
                 session.getCourseAssignment().getSection().getId(), EnrollmentStatus.ACTIVE);
-        List<AttendanceRecord> existing = attendanceRecordRepository.findBySessionId(session.getId());
-        List<Long> existingStudentIds = existing.stream().map(record -> record.getStudent().getId()).toList();
+        Set<Long> existingStudentIds = new HashSet<>(attendanceRecordRepository.findStudentIdsBySessionId(session.getId()));
 
         List<AttendanceRecord> missing = new ArrayList<>();
         for (Enrollment enrollment : enrollments) {
@@ -327,7 +332,11 @@ public class AttendanceServiceImpl implements AttendanceService {
 
     private AttendanceSessionResponse buildResponse(AttendanceSession session, AttendanceSettings settings,
                                                     Long teacherId) {
-        List<AttendanceRecord> records = attendanceRecordRepository.findBySessionId(session.getId());
+        return buildResponse(session, settings, teacherId, attendanceRecordRepository.findBySessionId(session.getId()));
+    }
+
+    private AttendanceSessionResponse buildResponse(AttendanceSession session, AttendanceSettings settings,
+                                                    Long teacherId, List<AttendanceRecord> records) {
         boolean withinLiveWindow = isWithinLiveWindow(session, settings);
         boolean owner = teacherId != null && session.getCourseAssignment().getTeacher().getId().equals(teacherId);
         int remaining = Math.max(0, settings.getPostWindowEditLimit() - session.getPostWindowEdits());
