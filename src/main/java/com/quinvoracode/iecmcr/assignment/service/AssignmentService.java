@@ -20,6 +20,9 @@ public interface AssignmentService {
 
     void assertCanView(Long assignmentId);
 
+    /** Igual que {@link #assertCanView(Long)} pero con el trabajo ya cargado (evita leerlo de nuevo). */
+    void assertCanView(Assignment assignment);
+
     AssignmentResponse create(AssignmentRequest request);
 
     AssignmentResponse update(Long assignmentId, AssignmentRequest request);
