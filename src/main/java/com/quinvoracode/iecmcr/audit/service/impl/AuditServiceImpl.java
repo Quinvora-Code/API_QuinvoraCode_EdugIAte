@@ -5,7 +5,6 @@ import com.quinvoracode.iecmcr.audit.entity.AuditLog;
 import com.quinvoracode.iecmcr.audit.repository.AuditLogRepository;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
 import com.quinvoracode.iecmcr.audit.specification.AuditLogSpecifications;
-import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.security.core.AppUserDetails;
 import com.quinvoracode.iecmcr.security.core.SecurityUtils;
 import com.quinvoracode.iecmcr.shared.dto.PageResponse;
@@ -15,7 +14,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -29,12 +27,13 @@ public class AuditServiceImpl implements AuditService {
 
     private static final int MAX_DETAIL_LENGTH = 1000;
     private static final int MAX_USER_AGENT_LENGTH = 255;
+    private static final int MAX_IP_LENGTH = 60;
+    private static final int MAX_CODE_LENGTH = 60;
 
     private final AuditLogRepository auditLogRepository;
-    private final UserRepository userRepository;
+    private final AuditWriter auditWriter;
 
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(String action, String entityType, Long entityId, String detail) {
         AppUserDetails current = SecurityUtils.currentUserOrNull();
         recordFor(current == null ? null : current.getId(),
@@ -42,23 +41,24 @@ public class AuditServiceImpl implements AuditService {
                 action, entityType, entityId, detail);
     }
 
+    /**
+     * Encola el registro: no abre transaccion ni pide conexion. Los datos de la peticion (IP, navegador) se
+     * toman aqui porque el escritor corre en otro hilo.
+     */
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFor(Long userId, String username, String action, String entityType, Long entityId, String detail) {
         try {
             HttpServletRequest request = currentRequest();
-            AuditLog auditLog = AuditLog.builder()
-                    .user(userId == null ? null : userRepository.getReferenceById(userId))
-                    .username(username)
-                    .action(action)
-                    .entityType(entityType)
-                    .entityId(entityId)
-                    .detail(truncate(detail, MAX_DETAIL_LENGTH))
-                    .ipAddress(request == null ? null : clientIp(request))
-                    .userAgent(request == null ? null : truncate(request.getHeader("User-Agent"), MAX_USER_AGENT_LENGTH))
-                    .createdAt(OffsetDateTime.now())
-                    .build();
-            auditLogRepository.save(auditLog);
+            auditWriter.enqueue(new AuditWriter.AuditEntry(
+                    userId,
+                    truncate(username, MAX_CODE_LENGTH),
+                    truncate(action, MAX_CODE_LENGTH),
+                    truncate(entityType, MAX_CODE_LENGTH),
+                    entityId,
+                    truncate(detail, MAX_DETAIL_LENGTH),
+                    request == null ? null : truncate(clientIp(request), MAX_IP_LENGTH),
+                    request == null ? null : truncate(request.getHeader("User-Agent"), MAX_USER_AGENT_LENGTH),
+                    OffsetDateTime.now()));
         } catch (RuntimeException ex) {
             log.warn("No se pudo registrar la auditoria de la accion {}", action, ex);
         }
