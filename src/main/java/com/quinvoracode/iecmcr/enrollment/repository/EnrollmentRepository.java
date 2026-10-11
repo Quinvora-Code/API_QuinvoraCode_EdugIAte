@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -42,8 +43,32 @@ public interface EnrollmentRepository extends JpaRepository<Enrollment, Long> {
             """)
     Optional<Enrollment> findActiveEnrollment(Long studentId, EnrollmentStatus status);
 
+    /** Matriculas activas (anio activo) de varios alumnos en una sola consulta, para listados paginados. */
+    @Query("""
+            SELECT e FROM Enrollment e
+            JOIN FETCH e.section sec JOIN FETCH sec.grade
+            JOIN FETCH e.academicYear ay
+            WHERE e.student.id IN :studentIds AND e.status = 'ACTIVE' AND ay.status = 'ACTIVE'
+            """)
+    List<Enrollment> findActiveEnrollments(Collection<Long> studentIds);
+
     @Query("SELECT e.student.id FROM Enrollment e WHERE e.section.id = :sectionId AND e.status = 'ACTIVE'")
     List<Long> findActiveStudentIdsBySection(Long sectionId);
+
+    /** Salon y grado de la matricula activa del alumno en el anio activo: [sectionId, gradeId]. */
+    @Query("""
+            SELECT e.section.id, e.section.grade.id FROM Enrollment e
+            WHERE e.student.id = :studentId AND e.status = 'ACTIVE' AND e.academicYear.status = 'ACTIVE'
+            """)
+    List<Object[]> findActiveSectionAndGrade(Long studentId);
+
+    /** Alumnos activos por salon en una sola consulta: [sectionId, cantidad]. */
+    @Query("""
+            SELECT e.section.id, COUNT(e) FROM Enrollment e
+            WHERE e.section.id IN :sectionIds AND e.status = 'ACTIVE'
+            GROUP BY e.section.id
+            """)
+    List<Object[]> countActiveBySections(Collection<Long> sectionIds);
 
     @Modifying
     @Query("""
