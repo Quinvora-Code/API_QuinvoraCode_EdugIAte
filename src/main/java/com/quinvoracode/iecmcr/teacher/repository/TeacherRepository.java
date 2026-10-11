@@ -14,6 +14,9 @@ public interface TeacherRepository extends JpaRepository<Teacher, Long>, JpaSpec
 
     Optional<Teacher> findByPersonId(Long personId);
 
+    @Query("SELECT t.id FROM Teacher t WHERE t.person.id = :personId")
+    Optional<Long> findIdByPersonId(Long personId);
+
     Optional<Teacher> findByTeacherCode(String teacherCode);
 
     boolean existsByTeacherCode(String teacherCode);
