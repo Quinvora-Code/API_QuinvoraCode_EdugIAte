@@ -7,6 +7,7 @@ import com.quinvoracode.iecmcr.shared.exception.ErrorCode;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import lombok.extern.slf4j.Slf4j;
@@ -30,6 +31,7 @@ public class JwtServiceImpl implements JwtService {
 
     private final AppProperties.Jwt properties;
     private final SecretKey signingKey;
+    private final JwtParser parser;
 
     public JwtServiceImpl(AppProperties properties) {
         this.properties = properties.jwt();
@@ -38,6 +40,12 @@ public class JwtServiceImpl implements JwtService {
             throw new IllegalStateException("La clave JWT debe tener al menos 32 caracteres");
         }
         this.signingKey = Keys.hmacShaKeyFor(keyBytes);
+        // El parser es inmutable y seguro entre hilos: se arma una sola vez y no en cada peticion
+        this.parser = Jwts.parser()
+                .verifyWith(signingKey)
+                .requireIssuer(this.properties.issuer())
+                .clockSkewSeconds(this.properties.clockSkewSeconds())
+                .build();
     }
 
     @Override
@@ -65,11 +73,19 @@ public class JwtServiceImpl implements JwtService {
 
     @Override
     public boolean isValid(String token) {
+        return accessTokenUserId(token) != null;
+    }
+
+    @Override
+    public Long accessTokenUserId(String token) {
         try {
             Claims claims = parse(token);
-            return TYPE_ACCESS.equals(claims.get(CLAIM_TYPE, String.class));
-        } catch (ApiException ex) {
-            return false;
+            if (!TYPE_ACCESS.equals(claims.get(CLAIM_TYPE, String.class))) {
+                return null;
+            }
+            return Long.valueOf(claims.getSubject());
+        } catch (ApiException | NumberFormatException ex) {
+            return null;
         }
     }
 
@@ -80,13 +96,7 @@ public class JwtServiceImpl implements JwtService {
 
     private Claims parse(String token) {
         try {
-            return Jwts.parser()
-                    .verifyWith(signingKey)
-                    .requireIssuer(properties.issuer())
-                    .clockSkewSeconds(properties.clockSkewSeconds())
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
+            return parser.parseSignedClaims(token).getPayload();
         } catch (ExpiredJwtException ex) {
             throw new ApiException(ErrorCode.TOKEN_EXPIRED, "El token de acceso expiro");
         } catch (JwtException | IllegalArgumentException ex) {
