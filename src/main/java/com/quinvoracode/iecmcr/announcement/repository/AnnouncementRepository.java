@@ -25,32 +25,30 @@ public interface AnnouncementRepository extends JpaRepository<Announcement, Long
             """)
     Optional<Announcement> findDetailedById(Long id);
 
-    @Query(value = """
-            SELECT DISTINCT a FROM Announcement a
-            JOIN FETCH a.author au JOIN FETCH au.person
-            LEFT JOIN FETCH a.imageFile
-            LEFT JOIN a.targets t
-            WHERE a.status = 'PUBLISHED'
+    /**
+     * Condicion de visibilidad del feed. Los destinatarios se evaluan con EXISTS: antes se unian con LEFT JOIN
+     * y hacia falta DISTINCT, lo que multiplicaba filas e impedia usar el indice de publicados.
+     */
+    String VISIBLE_TO_USER = """
+            a.status = 'PUBLISHED'
               AND (a.expiresAt IS NULL OR a.expiresAt > :now)
               AND (a.audience IN :audiences
-                   OR (t.targetType = 'ROLE' AND t.targetId = :roleId)
-                   OR (t.targetType = 'SECTION' AND t.targetId IN :sectionIds)
-                   OR (t.targetType = 'GRADE' AND t.targetId IN :gradeIds)
-                   OR (t.targetType = 'COURSE_ASSIGNMENT' AND t.targetId IN :courseAssignmentIds)
-                   OR (t.targetType = 'USER' AND t.targetId = :userId))
-            """,
-            countQuery = """
-                    SELECT COUNT(DISTINCT a) FROM Announcement a
-                    LEFT JOIN a.targets t
-                    WHERE a.status = 'PUBLISHED'
-                      AND (a.expiresAt IS NULL OR a.expiresAt > :now)
-                      AND (a.audience IN :audiences
-                           OR (t.targetType = 'ROLE' AND t.targetId = :roleId)
-                           OR (t.targetType = 'SECTION' AND t.targetId IN :sectionIds)
-                           OR (t.targetType = 'GRADE' AND t.targetId IN :gradeIds)
-                           OR (t.targetType = 'COURSE_ASSIGNMENT' AND t.targetId IN :courseAssignmentIds)
-                           OR (t.targetType = 'USER' AND t.targetId = :userId))
-                    """)
+                   OR EXISTS (SELECT 1 FROM AnnouncementTarget t
+                              WHERE t.announcement = a
+                                AND ((t.targetType = 'ROLE' AND t.targetId = :roleId)
+                                     OR (t.targetType = 'SECTION' AND t.targetId IN :sectionIds)
+                                     OR (t.targetType = 'GRADE' AND t.targetId IN :gradeIds)
+                                     OR (t.targetType = 'COURSE_ASSIGNMENT' AND t.targetId IN :courseAssignmentIds)
+                                     OR (t.targetType = 'USER' AND t.targetId = :userId))))
+            """;
+
+    @Query(value = """
+            SELECT a FROM Announcement a
+            JOIN FETCH a.author au JOIN FETCH au.person
+            LEFT JOIN FETCH a.imageFile
+            WHERE
+            """ + VISIBLE_TO_USER,
+            countQuery = "SELECT COUNT(a) FROM Announcement a WHERE " + VISIBLE_TO_USER)
     Page<Announcement> findVisibleFor(Collection<AnnouncementAudience> audiences,
                                       Long roleId,
                                       Collection<Long> sectionIds,
@@ -59,6 +57,32 @@ public interface AnnouncementRepository extends JpaRepository<Announcement, Long
                                       Long userId,
                                       OffsetDateTime now,
                                       Pageable pageable);
+
+    /** Igual que el feed pero sin la consulta de conteo: para los paneles que solo muestran los ultimos. */
+    @Query("""
+            SELECT a FROM Announcement a
+            JOIN FETCH a.author au JOIN FETCH au.person
+            LEFT JOIN FETCH a.imageFile
+            WHERE
+            """ + VISIBLE_TO_USER)
+    List<Announcement> findLatestVisibleFor(Collection<AnnouncementAudience> audiences,
+                                            Long roleId,
+                                            Collection<Long> sectionIds,
+                                            Collection<Long> gradeIds,
+                                            Collection<Long> courseAssignmentIds,
+                                            Long userId,
+                                            OffsetDateTime now,
+                                            Pageable pageable);
+
+    @Query("SELECT COUNT(a) > 0 FROM Announcement a WHERE a.id = :announcementId AND " + VISIBLE_TO_USER)
+    boolean isVisibleFor(Long announcementId,
+                         Collection<AnnouncementAudience> audiences,
+                         Long roleId,
+                         Collection<Long> sectionIds,
+                         Collection<Long> gradeIds,
+                         Collection<Long> courseAssignmentIds,
+                         Long userId,
+                         OffsetDateTime now);
 
     @Query("""
             SELECT a FROM Announcement a
