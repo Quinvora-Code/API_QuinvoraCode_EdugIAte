@@ -29,6 +29,7 @@ import com.quinvoracode.iecmcr.assistant.repository.AssistantActionRepository;
 import com.quinvoracode.iecmcr.assistant.service.AssistantCapabilities;
 import com.quinvoracode.iecmcr.assistant.service.AssistantEventSink;
 import com.quinvoracode.iecmcr.assistant.service.AssistantService;
+import com.quinvoracode.iecmcr.assistant.service.support.AssistantThrottle;
 import com.quinvoracode.iecmcr.assistant.tools.ToolCatalog;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
@@ -75,6 +76,7 @@ public class AssistantServiceImpl implements AssistantService {
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbcTemplate;
+    private final AssistantThrottle throttle;
 
     @Override
     public void chat(AssistantChatRequest request, AssistantEventSink sink) {
@@ -87,6 +89,23 @@ public class AssistantServiceImpl implements AssistantService {
             sink.emit("error", "El asistente aun no esta configurado. Avisa a soporte: falta la clave del servicio de IA.");
             return;
         }
+        if (!throttle.allowMessage(user.getId())) {
+            sink.emit("error", "Estas enviando mensajes muy seguido. Espera un momento y vuelve a intentarlo.");
+            return;
+        }
+        if (!throttle.tryAcquire()) {
+            sink.emit("error", "El asistente esta atendiendo muchas consultas. Intenta de nuevo en unos segundos.");
+            return;
+        }
+        try {
+            conversar(request, sink, user, capabilities);
+        } finally {
+            throttle.release();
+        }
+    }
+
+    private void conversar(AssistantChatRequest request, AssistantEventSink sink, AppUserDetails user,
+                           AssistantCapabilities capabilities) {
 
         List<JsonNode> contents = contenidos(request);
         String system = promptBuilder.build(user, capabilities, request.contextoSeguro());
