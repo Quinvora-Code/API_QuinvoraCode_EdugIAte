@@ -20,10 +20,10 @@ import com.quinvoracode.iecmcr.assignment.repository.AssignmentRepository;
 import com.quinvoracode.iecmcr.assignment.repository.QuizRepository;
 import com.quinvoracode.iecmcr.assignment.service.AssignmentService;
 import com.quinvoracode.iecmcr.audit.service.AuditService;
+import com.quinvoracode.iecmcr.config.CacheConfig;
 import com.quinvoracode.iecmcr.enrollment.entity.Enrollment;
 import com.quinvoracode.iecmcr.enrollment.enums.EnrollmentStatus;
 import com.quinvoracode.iecmcr.enrollment.repository.EnrollmentRepository;
-import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.notification.enums.NotificationType;
 import com.quinvoracode.iecmcr.notification.service.NotificationService;
 import com.quinvoracode.iecmcr.security.core.AppUserDetails;
@@ -32,14 +32,17 @@ import com.quinvoracode.iecmcr.shared.dto.PageResponse;
 import com.quinvoracode.iecmcr.shared.exception.AccessDeniedOperationException;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
+import com.quinvoracode.iecmcr.shared.tx.Transactions;
+import com.quinvoracode.iecmcr.storage.dto.PendingUpload;
 import com.quinvoracode.iecmcr.storage.entity.FileObject;
 import com.quinvoracode.iecmcr.storage.enums.AttachmentType;
 import com.quinvoracode.iecmcr.storage.enums.FileScope;
 import com.quinvoracode.iecmcr.storage.service.StorageService;
-import com.quinvoracode.iecmcr.submission.entity.Submission;
 import com.quinvoracode.iecmcr.submission.enums.SubmissionStatus;
 import com.quinvoracode.iecmcr.submission.repository.SubmissionRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,12 +50,20 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class AssignmentServiceImpl implements AssignmentService {
+
+    private static final List<SubmissionStatus> DELIVERED_STATUSES =
+            List.of(SubmissionStatus.SUBMITTED, SubmissionStatus.GRADED, SubmissionStatus.RETURNED);
+    private static final AssignmentStatsResponse EMPTY_STATS = new AssignmentStatsResponse(0, 0, 0, 0, 0, null);
 
     private final AssignmentRepository assignmentRepository;
     private final AssignmentAttachmentRepository attachmentRepository;
@@ -60,13 +71,13 @@ public class AssignmentServiceImpl implements AssignmentService {
     private final SubmissionRepository submissionRepository;
     private final EnrollmentRepository enrollmentRepository;
     private final AcademicPeriodRepository academicPeriodRepository;
-    private final UserRepository userRepository;
     private final CourseAssignmentService courseAssignmentService;
     private final AcademicYearService academicYearService;
     private final StorageService storageService;
     private final NotificationService notificationService;
     private final AssignmentMapper assignmentMapper;
     private final AuditService auditService;
+    private final Transactions transactions;
 
     @Override
     @Transactional(readOnly = true)
@@ -74,19 +85,16 @@ public class AssignmentServiceImpl implements AssignmentService {
                                                            Pageable pageable) {
         Long teacherId = SecurityUtils.currentTeacherId();
         Long academicYearId = academicYearService.requireActive().getId();
-        return PageResponse.from(
-                assignmentRepository.findForTeacher(teacherId, courseAssignmentId, status, academicYearId, pageable),
-                assignment -> toResponse(assignment, true));
+        return toPage(assignmentRepository.findForTeacher(teacherId, courseAssignmentId, status, academicYearId, pageable),
+                true);
     }
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<AssignmentResponse> listForCurrentStudent(Long courseAssignmentId, Pageable pageable) {
         Enrollment enrollment = requireStudentEnrollment();
-        return PageResponse.from(
-                assignmentRepository.findForSection(enrollment.getSection().getId(),
-                        List.of(AssignmentStatus.PUBLISHED, AssignmentStatus.CLOSED), courseAssignmentId, pageable),
-                assignment -> toResponse(assignment, false));
+        return toPage(assignmentRepository.findForSection(enrollment.getSection().getId(),
+                List.of(AssignmentStatus.PUBLISHED, AssignmentStatus.CLOSED), courseAssignmentId, pageable), false);
     }
 
     @Override
@@ -100,6 +108,12 @@ public class AssignmentServiceImpl implements AssignmentService {
     @Transactional(readOnly = true)
     public void assertCanView(Long assignmentId) {
         assertReadable(require(assignmentId));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertCanView(Assignment assignment) {
+        assertReadable(assignment);
     }
 
     @Override
@@ -134,6 +148,7 @@ public class AssignmentServiceImpl implements AssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_UPCOMING, allEntries = true)
     public AssignmentResponse update(Long assignmentId, AssignmentRequest request) {
         Assignment assignment = requireOwned(assignmentId);
         if (assignment.getStatus() == AssignmentStatus.ARCHIVED) {
@@ -168,13 +183,13 @@ public class AssignmentServiceImpl implements AssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_UPCOMING, allEntries = true)
     public AssignmentResponse publish(Long assignmentId) {
         Assignment assignment = requireOwned(assignmentId);
         if (assignment.getStatus() == AssignmentStatus.PUBLISHED) {
             return toResponse(assignment, true);
         }
-        if (assignment.getType() == AssignmentType.QUIZ
-                && quizRepository.findByAssignmentId(assignmentId).isEmpty()) {
+        if (assignment.getType() == AssignmentType.QUIZ && !quizRepository.existsByAssignmentId(assignmentId)) {
             throw new BusinessException("Debe configurar el cuestionario antes de publicar el trabajo");
         }
 
@@ -190,11 +205,11 @@ public class AssignmentServiceImpl implements AssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_UPCOMING, allEntries = true)
     public AssignmentResponse close(Long assignmentId) {
         Assignment assignment = requireOwned(assignmentId);
         assignment.setStatus(AssignmentStatus.CLOSED);
-        submissionRepository.findByAssignment(assignmentId, SubmissionStatus.PENDING)
-                .forEach(submission -> submission.setStatus(SubmissionStatus.MISSING));
+        submissionRepository.markPendingAsMissing(assignmentId, OffsetDateTime.now());
 
         auditService.record("ASSIGNMENT_CLOSED", "Assignment", assignmentId,
                 "Se cerro el trabajo " + assignment.getTitle());
@@ -203,10 +218,11 @@ public class AssignmentServiceImpl implements AssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.SECTION_UPCOMING, allEntries = true)
     public void delete(Long assignmentId) {
         Assignment assignment = requireOwned(assignmentId);
         if (assignment.getStatus() == AssignmentStatus.PUBLISHED
-                && submissionRepository.findByAssignment(assignmentId, SubmissionStatus.SUBMITTED).size() > 0) {
+                && submissionRepository.existsByAssignmentIdAndStatusIn(assignmentId, DELIVERED_STATUSES)) {
             throw new BusinessException("No se puede eliminar un trabajo con entregas registradas");
         }
         if (assignment.getStatus() == AssignmentStatus.DRAFT) {
@@ -225,20 +241,28 @@ public class AssignmentServiceImpl implements AssignmentService {
                 "Se elimino el trabajo " + assignment.getTitle());
     }
 
+    /** El archivo se sube sin transaccion abierta para no retener una conexion durante la transferencia. */
     @Override
-    @Transactional
     public AttachmentResponse addFileAttachment(Long assignmentId, MultipartFile file, String label) {
-        Assignment assignment = requireOwned(assignmentId);
-        FileObject stored = storageService.storeDocument(file, FileScope.ASSIGNMENT);
-
-        AssignmentAttachment attachment = attachmentRepository.save(AssignmentAttachment.builder()
-                .assignment(assignment)
-                .type(AttachmentType.FILE)
-                .file(stored)
-                .label(label == null || label.isBlank() ? stored.getOriginalName() : label)
-                .createdAt(OffsetDateTime.now())
-                .build());
-        return assignmentMapper.toResponse(attachment);
+        transactions.read(() -> requireOwned(assignmentId));
+        PendingUpload upload = storageService.uploadDocument(file, FileScope.ASSIGNMENT);
+        try {
+            return transactions.write(() -> {
+                Assignment assignment = requireOwned(assignmentId);
+                FileObject stored = storageService.register(upload);
+                AssignmentAttachment attachment = attachmentRepository.save(AssignmentAttachment.builder()
+                        .assignment(assignment)
+                        .type(AttachmentType.FILE)
+                        .file(stored)
+                        .label(label == null || label.isBlank() ? stored.getOriginalName() : label)
+                        .createdAt(OffsetDateTime.now())
+                        .build());
+                return assignmentMapper.toResponse(attachment);
+            });
+        } catch (RuntimeException ex) {
+            storageService.discard(upload);
+            throw ex;
+        }
     }
 
     @Override
@@ -290,66 +314,65 @@ public class AssignmentServiceImpl implements AssignmentService {
     }
 
     private AssignmentResponse toResponse(Assignment assignment, boolean includeStats) {
-        List<AssignmentAttachment> attachments = attachmentRepository.findByAssignmentId(assignment.getId());
-        boolean hasQuiz = quizRepository.findByAssignmentId(assignment.getId()).isPresent();
-        return assignmentMapper.toResponse(assignment, attachments, hasQuiz,
-                includeStats ? buildStats(assignment) : null);
+        return toResponses(List.of(assignment), includeStats).get(assignment.getId());
     }
 
-    private AssignmentStatsResponse buildStats(Assignment assignment) {
-        List<Submission> submissions = submissionRepository.findByAssignment(assignment.getId(), null);
-        long submitted = submissions.stream()
-                .filter(s -> s.getStatus() == SubmissionStatus.SUBMITTED || s.getStatus() == SubmissionStatus.GRADED
-                        || s.getStatus() == SubmissionStatus.RETURNED)
-                .count();
-        long graded = submissions.stream()
-                .filter(s -> s.getStatus() == SubmissionStatus.GRADED || s.getStatus() == SubmissionStatus.RETURNED)
-                .count();
-        long pending = submissions.stream().filter(s -> s.getStatus() == SubmissionStatus.PENDING).count();
-        long late = submissions.stream().filter(Submission::isLate).count();
-        Double average = submissions.stream()
-                .filter(s -> s.getScore() != null)
-                .mapToDouble(s -> s.getScore().doubleValue())
-                .average()
-                .stream()
-                .boxed()
-                .findFirst()
-                .orElse(null);
-        return new AssignmentStatsResponse(submissions.size(), submitted, graded, pending, late, average);
+    private PageResponse<AssignmentResponse> toPage(Page<Assignment> page, boolean includeStats) {
+        Map<Long, AssignmentResponse> responses = toResponses(page.getContent(), includeStats);
+        return PageResponse.from(page, assignment -> responses.get(assignment.getId()));
+    }
+
+    /**
+     * Arma las respuestas de varios trabajos con tres consultas en total (adjuntos, cuestionarios y
+     * estadisticas). Antes eran hasta tres consultas por cada trabajo de la pagina.
+     */
+    private Map<Long, AssignmentResponse> toResponses(List<Assignment> assignments, boolean includeStats) {
+        if (assignments.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = assignments.stream().map(Assignment::getId).toList();
+        Map<Long, List<AssignmentAttachment>> attachments = attachmentRepository.findByAssignmentIdIn(ids).stream()
+                .collect(Collectors.groupingBy(attachment -> attachment.getAssignment().getId()));
+        Set<Long> withQuiz = Set.copyOf(quizRepository.findAssignmentIdsWithQuiz(ids));
+        Map<Long, AssignmentStatsResponse> stats = includeStats ? statsOf(ids) : Map.of();
+
+        Map<Long, AssignmentResponse> responses = new LinkedHashMap<>();
+        for (Assignment assignment : assignments) {
+            responses.put(assignment.getId(), assignmentMapper.toResponse(assignment,
+                    attachments.getOrDefault(assignment.getId(), List.of()),
+                    withQuiz.contains(assignment.getId()),
+                    includeStats ? stats.getOrDefault(assignment.getId(), EMPTY_STATS) : null));
+        }
+        return responses;
+    }
+
+    private Map<Long, AssignmentStatsResponse> statsOf(List<Long> assignmentIds) {
+        Map<Long, AssignmentStatsResponse> stats = new HashMap<>();
+        for (Object[] row : submissionRepository.summarizeByAssignments(assignmentIds)) {
+            stats.put((Long) row[0], new AssignmentStatsResponse(
+                    asLong(row[1]),
+                    asLong(row[2]),
+                    asLong(row[3]),
+                    asLong(row[4]),
+                    asLong(row[5]),
+                    row[6] == null ? null : ((Number) row[6]).doubleValue()));
+        }
+        return stats;
+    }
+
+    private static long asLong(Object value) {
+        return value == null ? 0 : ((Number) value).longValue();
     }
 
     private void createPendingSubmissions(Assignment assignment) {
-        List<Enrollment> enrollments = enrollmentRepository.findBySectionAndStatus(
-                assignment.getCourseAssignment().getSection().getId(), EnrollmentStatus.ACTIVE);
-        List<Submission> pending = new ArrayList<>();
-        for (Enrollment enrollment : enrollments) {
-            if (submissionRepository.findByAssignmentIdAndStudentId(
-                    assignment.getId(), enrollment.getStudent().getId()).isEmpty()) {
-                pending.add(Submission.builder()
-                        .assignment(assignment)
-                        .student(enrollment.getStudent())
-                        .status(SubmissionStatus.PENDING)
-                        .late(false)
-                        .build());
-            }
-        }
-        if (!pending.isEmpty()) {
-            submissionRepository.saveAll(pending);
-        }
+        submissionRepository.createPendingForSection(assignment.getId(),
+                assignment.getCourseAssignment().getSection().getId(), SecurityUtils.currentUserIdOrNull());
     }
 
     private void notifyStudents(Assignment assignment) {
-        List<Long> personIds = enrollmentRepository.findBySectionAndStatus(
-                        assignment.getCourseAssignment().getSection().getId(), EnrollmentStatus.ACTIVE).stream()
-                .map(enrollment -> enrollment.getStudent().getPerson().getId())
-                .toList();
-        List<Long> userIds = personIds.stream()
-                .map(personId -> userRepository.findByPersonId(personId).orElse(null))
-                .filter(java.util.Objects::nonNull)
-                .map(user -> user.getId())
-                .toList();
-
-        notificationService.pushToAll(userIds, NotificationType.ASSIGNMENT_PUBLISHED,
+        notificationService.pushToSectionStudents(
+                assignment.getCourseAssignment().getSection().getId(),
+                NotificationType.ASSIGNMENT_PUBLISHED,
                 "Nuevo trabajo: " + assignment.getTitle(),
                 "%s - entrega hasta el %s".formatted(
                         assignment.getCourseAssignment().getCourse().getName(),
