@@ -10,5 +10,8 @@ public interface JwtService {
 
     boolean isValid(String token);
 
+    /** Valida el token de acceso y devuelve su usuario en un solo paso; null si no es valido. */
+    Long accessTokenUserId(String token);
+
     long accessTokenExpiresInSeconds();
 }
