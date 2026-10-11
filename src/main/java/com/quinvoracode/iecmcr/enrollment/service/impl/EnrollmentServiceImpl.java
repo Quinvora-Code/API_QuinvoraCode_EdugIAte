@@ -22,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
+import com.quinvoracode.iecmcr.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 
 @Service
 @RequiredArgsConstructor
@@ -35,6 +37,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, allEntries = true)
     public EnrollmentResponse enroll(Long studentId, Long sectionId) {
         Student student = requireStudent(studentId);
         Section section = requireSection(sectionId);
@@ -63,6 +66,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, allEntries = true)
     public EnrollmentResponse transfer(Long studentId, Long sectionId) {
         Section section = requireSection(sectionId);
         assertSectionUsable(section);
@@ -90,6 +94,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, allEntries = true)
     public void closeActiveEnrollment(Long studentId, EnrollmentStatus status) {
         enrollmentRepository.findActiveEnrollment(studentId, EnrollmentStatus.ACTIVE)
                 .ifPresent(enrollment -> enrollment.setStatus(status));
@@ -134,7 +139,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
     }
 
     private Section requireSection(Long sectionId) {
-        return sectionRepository.findById(sectionId)
+        return sectionRepository.lockById(sectionId)
                 .orElseThrow(() -> ResourceNotFoundException.of("Salon", sectionId));
     }
 
