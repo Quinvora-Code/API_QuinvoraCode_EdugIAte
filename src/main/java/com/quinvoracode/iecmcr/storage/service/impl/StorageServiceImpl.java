@@ -8,6 +8,7 @@ import com.quinvoracode.iecmcr.shared.exception.ApiException;
 import com.quinvoracode.iecmcr.shared.exception.BusinessException;
 import com.quinvoracode.iecmcr.shared.exception.ErrorCode;
 import com.quinvoracode.iecmcr.shared.exception.ResourceNotFoundException;
+import com.quinvoracode.iecmcr.storage.dto.PendingUpload;
 import com.quinvoracode.iecmcr.storage.dto.StoredFile;
 import com.quinvoracode.iecmcr.storage.entity.FileObject;
 import com.quinvoracode.iecmcr.storage.enums.FileScope;
@@ -51,17 +52,37 @@ public class StorageServiceImpl implements StorageService {
     }
 
     @Override
-    @Transactional
-    public FileObject storeDocument(MultipartFile file, FileScope scope) {
-        return store(file, scope, properties.allowedExtensions(), properties.maxFileSizeBytes(),
+    public PendingUpload uploadDocument(MultipartFile file, FileScope scope) {
+        return upload(file, scope, properties.allowedExtensions(), properties.maxFileSizeBytes(),
                 "El archivo supera el maximo de " + properties.maxFileSizeMb() + " MB");
     }
 
     @Override
-    @Transactional
-    public FileObject storeImage(MultipartFile file, FileScope scope) {
-        return store(file, scope, properties.allowedImageExtensions(), properties.maxImageSizeBytes(),
+    public PendingUpload uploadImage(MultipartFile file, FileScope scope) {
+        return upload(file, scope, properties.allowedImageExtensions(), properties.maxImageSizeBytes(),
                 "La imagen supera el maximo de " + properties.maxImageSizeMb() + " MB");
+    }
+
+    @Override
+    @Transactional
+    public FileObject register(PendingUpload upload) {
+        afterRollback(() -> provider.delete(upload.relativePath()));
+        return fileObjectRepository.save(FileObject.builder()
+                .originalName(upload.originalName())
+                .storedName(upload.storedName())
+                .relativePath(upload.relativePath())
+                .contentType(upload.contentType())
+                .extension(upload.extension())
+                .sizeBytes(upload.sizeBytes())
+                .checksum(upload.checksum())
+                .scope(upload.scope())
+                .uploadedBy(resolveUploader())
+                .build());
+    }
+
+    @Override
+    public void discard(PendingUpload upload) {
+        provider.delete(upload.relativePath());
     }
 
     @Override
@@ -72,9 +93,7 @@ public class StorageServiceImpl implements StorageService {
     }
 
     @Override
-    @Transactional(readOnly = true)
-    public StoredFile download(Long fileId) {
-        FileObject fileObject = require(fileId);
+    public StoredFile download(FileObject fileObject) {
         return new StoredFile(provider.get(fileObject.getRelativePath()), fileObject.getOriginalName(),
                 fileObject.getContentType(), fileObject.getSizeBytes());
     }
@@ -88,8 +107,8 @@ public class StorageServiceImpl implements StorageService {
         afterCommit(() -> provider.delete(key));
     }
 
-    private FileObject store(MultipartFile file, FileScope scope, List<String> allowedExtensions,
-                             long maxSizeBytes, String sizeMessage) {
+    private PendingUpload upload(MultipartFile file, FileScope scope, List<String> allowedExtensions,
+                                 long maxSizeBytes, String sizeMessage) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException("El archivo enviado esta vacio");
         }
@@ -120,22 +139,11 @@ public class StorageServiceImpl implements StorageService {
             }
             checksum = HexFormat.of().formatHex(digest.digest());
         } catch (IOException | NoSuchAlgorithmException ex) {
+            provider.delete(relativePath);
             throw new ApiException(ErrorCode.STORAGE_FAILURE, "No se pudo almacenar el archivo", ex);
         }
-        afterRollback(() -> provider.delete(relativePath));
-
-        FileObject fileObject = FileObject.builder()
-                .originalName(originalName)
-                .storedName(storedName)
-                .relativePath(relativePath)
-                .contentType(contentType)
-                .extension(extension)
-                .sizeBytes(file.getSize())
-                .checksum(checksum)
-                .scope(scope)
-                .uploadedBy(resolveUploader())
-                .build();
-        return fileObjectRepository.save(fileObject);
+        return new PendingUpload(originalName, storedName, relativePath, contentType, extension,
+                file.getSize(), checksum, scope);
     }
 
     private void afterCommit(Runnable action) {
