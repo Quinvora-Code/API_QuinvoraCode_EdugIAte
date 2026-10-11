@@ -2,7 +2,6 @@ package com.quinvoracode.iecmcr.security.core;
 
 import com.quinvoracode.iecmcr.config.CacheConfig;
 import com.quinvoracode.iecmcr.identity.entity.User;
-import com.quinvoracode.iecmcr.identity.repository.RoleModulePermissionRepository;
 import com.quinvoracode.iecmcr.identity.repository.UserRepository;
 import com.quinvoracode.iecmcr.student.repository.StudentRepository;
 import com.quinvoracode.iecmcr.teacher.repository.TeacherRepository;
@@ -13,7 +12,6 @@ import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Service
@@ -21,7 +19,7 @@ import java.util.Map;
 public class UserPrincipalService {
 
     private final UserRepository userRepository;
-    private final RoleModulePermissionRepository permissionRepository;
+    private final RolePermissionCache rolePermissionCache;
     private final StudentRepository studentRepository;
     private final TeacherRepository teacherRepository;
 
@@ -49,18 +47,11 @@ public class UserPrincipalService {
     }
 
     public AppUserDetails toPrincipal(User user) {
-        Map<String, ModulePermission> permissions = new LinkedHashMap<>();
-        permissionRepository.findActiveByRoleCode(user.getRole().getCode()).forEach(permission ->
-                permissions.put(permission.getModule().getCode(), new ModulePermission(
-                        permission.getModule().getCode(),
-                        permission.isCanView(),
-                        permission.isCanCreate(),
-                        permission.isCanUpdate(),
-                        permission.isCanDelete())));
+        Map<String, ModulePermission> permissions = rolePermissionCache.permissionsOf(user.getRole().getCode());
 
         Long personId = user.getPerson().getId();
-        Long studentId = studentRepository.findByPersonId(personId).map(s -> s.getId()).orElse(null);
-        Long teacherId = teacherRepository.findByPersonId(personId).map(t -> t.getId()).orElse(null);
+        Long studentId = studentRepository.findIdByPersonId(personId).orElse(null);
+        Long teacherId = teacherRepository.findIdByPersonId(personId).orElse(null);
 
         return AppUserDetails.builder()
                 .id(user.getId())
