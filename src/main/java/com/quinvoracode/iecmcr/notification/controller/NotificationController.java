@@ -1,6 +1,7 @@
 package com.quinvoracode.iecmcr.notification.controller;
 
 import com.quinvoracode.iecmcr.notification.dto.NotificationResponse;
+import com.quinvoracode.iecmcr.notification.dto.NotificationSummaryResponse;
 import com.quinvoracode.iecmcr.notification.service.NotificationService;
 import com.quinvoracode.iecmcr.security.core.AppUserDetails;
 import com.quinvoracode.iecmcr.security.core.CurrentUser;
@@ -40,6 +41,12 @@ public class NotificationController {
     @GetMapping("/latest")
     public ResponseEntity<List<NotificationResponse>> latest(@CurrentUser AppUserDetails user) {
         return ResponseEntity.ok(notificationService.latest(user.getId()));
+    }
+
+    @Operation(summary = "Contador de no leidas y ultimas notificaciones en una sola consulta")
+    @GetMapping("/summary")
+    public ResponseEntity<NotificationSummaryResponse> summary(@CurrentUser AppUserDetails user) {
+        return ResponseEntity.ok(notificationService.summary(user.getId()));
     }
 
     @Operation(summary = "Cantidad de notificaciones sin leer")
