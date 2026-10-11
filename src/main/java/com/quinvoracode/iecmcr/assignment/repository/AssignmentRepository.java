@@ -29,6 +29,8 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
             JOIN FETCH a.courseAssignment ca
             JOIN FETCH ca.course
             JOIN FETCH ca.section s JOIN FETCH s.grade
+            JOIN FETCH ca.teacher t JOIN FETCH t.person
+            LEFT JOIN FETCH a.academicPeriod
             WHERE ca.teacher.id = :teacherId
               AND (:courseAssignmentId IS NULL OR ca.id = :courseAssignmentId)
               AND (:status IS NULL OR a.status = :status)
@@ -41,6 +43,9 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
             SELECT a FROM Assignment a
             JOIN FETCH a.courseAssignment ca
             JOIN FETCH ca.course
+            JOIN FETCH ca.section s JOIN FETCH s.grade
+            JOIN FETCH ca.teacher t JOIN FETCH t.person
+            LEFT JOIN FETCH a.academicPeriod
             WHERE ca.section.id = :sectionId
               AND a.status IN :statuses
               AND (:courseAssignmentId IS NULL OR ca.id = :courseAssignmentId)
@@ -57,6 +62,9 @@ public interface AssignmentRepository extends JpaRepository<Assignment, Long> {
             SELECT a FROM Assignment a
             JOIN FETCH a.courseAssignment ca
             JOIN FETCH ca.course
+            JOIN FETCH ca.section s JOIN FETCH s.grade
+            JOIN FETCH ca.teacher t JOIN FETCH t.person
+            LEFT JOIN FETCH a.academicPeriod
             WHERE ca.section.id = :sectionId
               AND a.status = 'PUBLISHED'
               AND a.dueDate BETWEEN :from AND :to
