@@ -34,6 +34,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.text.Normalizer;
 import java.time.OffsetDateTime;
 import java.util.Locale;
+import com.quinvoracode.iecmcr.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 
 @Service
 @RequiredArgsConstructor
@@ -86,6 +88,7 @@ public class UserServiceImpl implements UserService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = CacheConfig.ANNOUNCEMENT_AUDIENCE, key = "#userId")
     public UserResponse update(Long userId, UserUpdateRequest request) {
         User user = requireUser(userId);
         String username = request.username().trim().toLowerCase(Locale.ROOT);
