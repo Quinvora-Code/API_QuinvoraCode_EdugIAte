@@ -29,6 +29,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import com.quinvoracode.iecmcr.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 
 @Service
 @RequiredArgsConstructor
@@ -84,6 +86,7 @@ public class CourseAssignmentServiceImpl implements CourseAssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = {CacheConfig.ANNOUNCEMENT_AUDIENCE, CacheConfig.SECTION_SCHEDULE}, allEntries = true)
     public CourseAssignmentResponse create(CourseAssignmentRequest request) {
         Section section = sectionService.require(request.sectionId());
         Course course = requireCourse(request.courseId());
@@ -110,6 +113,7 @@ public class CourseAssignmentServiceImpl implements CourseAssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = {CacheConfig.ANNOUNCEMENT_AUDIENCE, CacheConfig.SECTION_SCHEDULE}, allEntries = true)
     public CourseAssignmentResponse update(Long courseAssignmentId, CourseAssignmentRequest request) {
         CourseAssignment assignment = require(courseAssignmentId);
         Section section = sectionService.require(request.sectionId());
@@ -133,9 +137,10 @@ public class CourseAssignmentServiceImpl implements CourseAssignmentService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = {CacheConfig.ANNOUNCEMENT_AUDIENCE, CacheConfig.SECTION_SCHEDULE}, allEntries = true)
     public void delete(Long courseAssignmentId) {
         CourseAssignment assignment = require(courseAssignmentId);
-        scheduleSlotRepository.deleteByCourseAssignmentId(courseAssignmentId);
+        scheduleSlotRepository.deactivateByCourseAssignmentId(courseAssignmentId);
         assignment.setActive(false);
         auditService.record("COURSE_ASSIGNMENT_DISABLED", "CourseAssignment", courseAssignmentId,
                 "Se deshabilito la asignacion de " + assignment.getCourse().getName());
